@@ -30,6 +30,37 @@ pub fn forbidden_addr(ip: IpAddr) -> bool {
     }
 }
 
+/// True for a URL whose host is this machine (localhost or a loopback address): plain http:// is acceptable only there.
+pub fn is_loopback_url(url: &str) -> bool {
+    url.parse::<ureq::http::Uri>().is_ok_and(|u| {
+        u.host().is_some_and(|h| {
+            h.eq_ignore_ascii_case("localhost")
+                || h.trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        })
+    })
+}
+
+/// TLS settings that trust only the certificates in `ca_file` (a private CA), or the built-in web roots without one.
+pub fn tls_config(ca_file: Option<&std::path::Path>) -> Result<ureq::tls::TlsConfig, String> {
+    let mut tls = ureq::tls::TlsConfig::builder();
+    if let Some(ca) = ca_file {
+        let pem = std::fs::read(ca).map_err(|e| format!("cannot read {}: {e}", ca.display()))?;
+        let certs: Vec<_> = ureq::tls::parse_pem(&pem)
+            .filter_map(|i| match i {
+                Ok(ureq::tls::PemItem::Certificate(c)) => Some(c),
+                _ => None,
+            })
+            .collect();
+        if certs.is_empty() {
+            return Err(format!("{} holds no certificate", ca.display()));
+        }
+        tls = tls.root_certs(ureq::tls::RootCerts::new_with_certs(&certs));
+    }
+    Ok(tls.build())
+}
+
 /// The default resolver, refusing a host if any of its addresses is forbidden.
 #[derive(Debug, Default)]
 struct Guarded(DefaultResolver);
@@ -58,6 +89,9 @@ pub fn check_client(timeout: Duration, user_agent: &str) -> ureq::Agent {
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .max_redirects(0)
+        // Direct connections only: through a proxy from HTTP(S)_PROXY, the proxy would resolve the host and the
+        // guard above would never see the address.
+        .proxy(None)
         .user_agent(user_agent)
         .build();
     ureq::Agent::with_parts(config, DefaultConnector::default(), Guarded::default())
@@ -89,6 +123,35 @@ mod tests {
             "64:ff9b::a00:1",
         ] {
             assert!(!forbidden_addr(a.parse().unwrap()), "{a}");
+        }
+    }
+
+    #[test]
+    fn checks_ignore_proxy_variables() {
+        assert!(
+            check_client(Duration::from_secs(2), "test")
+                .config()
+                .proxy()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn loopback_urls() {
+        for ok in [
+            "http://127.0.0.1:8080",
+            "http://localhost",
+            "http://[::1]:9/x",
+        ] {
+            assert!(is_loopback_url(ok), "{ok}");
+        }
+        for bad in [
+            "http://evil.example/?x=://localhost",
+            "http://127.0.0.1.evil.example",
+            "http://10.0.0.1",
+            "https://ops.example.org",
+        ] {
+            assert!(!is_loopback_url(bad), "{bad}");
         }
     }
 

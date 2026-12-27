@@ -277,10 +277,31 @@ async fn verify_audit(State(s): State<Shared>, a: Auth, Q(q): Q<VerifyQ>) -> Api
     .await;
     VERIFYING.store(false, Ordering::Release);
     let r = r?;
+    let intact = r.problem.is_none() && r.anchor_ok != Some(false);
+    let anchor = format!("{}:{}", r.last_id, r.head);
+    // Recorded after the check, so the anchor returned is the log as it was verified.
+    audit(
+        &s.db(),
+        Audit {
+            actor: Some(&a.username),
+            action: "audit_verify",
+            target: None,
+            outcome: if intact { "ok" } else { "broken" },
+            ip: Some(&a.ip),
+            detail: Some(match (&r.problem, r.anchor_status()) {
+                (Some((id, why)), _) => format!("broken at record {id}: {why}"),
+                (None, Some(st @ ("missing" | "differs"))) => {
+                    format!("anchor {st}; {} record(s)", r.records)
+                }
+                _ => format!("{} record(s); anchor {anchor}", r.records),
+            }),
+        },
+    );
     Ok(Json(json!({
-        "intact": r.problem.is_none() && r.anchor_ok != Some(false), "records": r.records, "last_id": r.last_id,
-        "head": r.head, "anchor": format!("{}:{}", r.last_id, r.head), "anchor_matches": r.anchor_ok,
+        "intact": intact, "records": r.records, "last_id": r.last_id,
+        "head": r.head, "anchor": anchor, "anchor_matches": r.anchor_ok, "anchor_status": r.anchor_status(),
         "broken_at": r.problem.as_ref().map(|p| p.0), "reason": r.problem.map(|p| p.1),
+        "verified_at": store::iso(store::now()),
     })))
 }
 

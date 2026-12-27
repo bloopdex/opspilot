@@ -5,8 +5,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=opspilot
-Group=opspilot
+User=opspilot-server
+Group=opspilot-server
 # Settings (OPSPILOT_PUBLIC_URL, OPSPILOT_BEHIND_PROXY, TLS files, ...): docs/configuration.md
 EnvironmentFile=-/etc/opspilot/server.env
 Environment=OPSPILOT_DATA_DIR=/var/lib/opspilot-server OPSPILOT_WEB_DIR=/usr/share/opspilot/web

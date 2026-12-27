@@ -86,6 +86,13 @@ jobs:
           cp -r web-dist/. "$name/web/"
           cp LICENSE README.md CHANGELOG.md "$name/"
           if [ "${{ matrix.ext }}" = .exe ]; then 7z a -bd "$name.zip" "$name" >/dev/null; else tar czf "$name.tar.gz" "$name"; fi
+      # The archive's own binaries, extracted, against each other on this OS (macOS included).
+      - name: Smoke-test the archive
+        shell: bash
+        run: |
+          mkdir smoke
+          if [ "${{ matrix.ext }}" = .exe ]; then 7z x -bd -osmoke opspilot-*.zip >/dev/null; else tar xzf opspilot-*.tar.gz -C smoke; fi
+          scripts/smoke-archive.sh smoke/opspilot-*
       - uses: actions/upload-artifact@v4
         with:
           name: archive-${{ matrix.target }}

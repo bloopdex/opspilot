@@ -147,7 +147,8 @@ pub fn backup(data_dir: &Path, out: &Path) -> Result<String, String> {
         return Err(format!("{} is not empty", out.display()));
     }
     std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
-    private(out, 0o700)?;
+    // 0700 on Unix; on Windows an owner-only ACL that the files written into it inherit.
+    opspilot_core::restrict_dir(out)?;
     let written = |name: &str| out.join(name);
     let r = (|| {
         let db = written(DB);

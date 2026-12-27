@@ -1,9 +1,9 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, Loader2, Lock, OctagonX, Plus, Unlock } from "lucide-react";
-import { get, patch, post, put, type Class, type Page, type Role } from "../lib/api";
+import { CheckCircle2, KeyRound, Loader2, Lock, OctagonX, Plus, ShieldAlert, Unlock } from "lucide-react";
+import { get, patch, post, put, type AuditVerification, type Class, type Page, type Role } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { Card, ClassBadge, ConfirmDialog, duration, Empty, ErrorNote, Field, Loading, Modal, PageHeader, Time } from "../components/ui";
+import { Card, ClassBadge, ConfirmDialog, duration, Empty, ErrorNote, Field, Loading, Modal, PageHeader, Spinner, Time } from "../components/ui";
 
 interface AdminUser {
   id: number;
@@ -356,6 +356,128 @@ interface AuditEntry {
   detail: string | null;
 }
 
+const ANCHOR = /^\d+:[0-9a-fA-F]{64}$/;
+
+/** The record the chain breaks at, as it is stored now (cursor: ids below it). */
+function BrokenRecord({ id }: { id: number }) {
+  const q = useQuery({ queryKey: ["audit", "record", id], queryFn: () => get<Page<AuditEntry>>(`/audit?limit=1&cursor=${id + 1}`) });
+  const r = q.data?.items[0];
+  if (q.isLoading) return <Spinner label={`Loading record #${id}`} />;
+  if (!r || r.id !== id) return <p className="text-sm">Record #{id} cannot be shown.</p>;
+  return (
+    <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+      <dt className="text-muted">Record</dt>
+      <dd>#{r.id}</dd>
+      <dt className="text-muted">Time</dt>
+      <dd>
+        <Time at={r.at} />
+      </dd>
+      <dt className="text-muted">Actor</dt>
+      <dd>{r.actor ?? "anonymous"}</dd>
+      <dt className="text-muted">Action</dt>
+      <dd className="font-mono text-xs">{r.action}</dd>
+      <dt className="text-muted">Target</dt>
+      <dd>{r.target ?? "—"}</dd>
+      <dt className="text-muted">Outcome</dt>
+      <dd>{r.outcome}</dd>
+    </dl>
+  );
+}
+
+function VerifyResult({ r, anchorId }: { r: AuditVerification; anchorId: number | null }) {
+  const bad = (title: string, body: ReactNode) => (
+    <div className="rounded-lg border border-bad/40 bg-bad-soft px-3 py-2 text-sm text-bad">
+      <p className="flex items-center gap-2 font-semibold">
+        <ShieldAlert size={16} aria-hidden />
+        {title}
+      </p>
+      <div className="mt-1 text-fg">{body}</div>
+    </div>
+  );
+  if (r.broken_at !== null)
+    return bad(`Broken at record #${r.broken_at}`, (
+      <>
+        <p>{r.reason}. Every record from #{r.broken_at} on is unproven; the records before it are intact.</p>
+        <BrokenRecord id={r.broken_at} />
+      </>
+    ));
+  if (r.anchor_status === "missing")
+    return bad(`The anchor's record #${anchorId} is gone`, <p>Records were removed from the end of the log after the anchor was noted, or the anchor is from another installation. The {r.records} records that remain are chained correctly.</p>);
+  if (r.anchor_status === "differs")
+    return bad(`The anchor does not match record #${anchorId}`, <p>That record now has another hash: the log was rewritten from there on and its chain recomputed, or the anchor was copied wrongly.</p>);
+  return (
+    <div className="rounded-lg border border-ok/40 bg-ok-soft px-3 py-2 text-sm">
+      <p className="flex items-center gap-2 font-semibold text-ok">
+        <CheckCircle2 size={16} aria-hidden />
+        Intact: {r.records.toLocaleString()} records verified
+        {r.anchor_status === "matches" && `, and the anchor matches record #${anchorId}`}
+      </p>
+      <p className="mt-1">
+        Current anchor: <code className="break-all font-mono text-xs">{r.anchor}</code>
+      </p>
+      <p className="hint">Note it somewhere OpsPilot cannot write (a ticket, a password manager): checking against it later also finds records removed from the end.</p>
+    </div>
+  );
+}
+
+/** FR-61 in the dashboard: recompute the audit chain, optionally against an anchor noted earlier. */
+export function AuditVerify() {
+  const qc = useQueryClient();
+  const [anchor, setAnchor] = useState("");
+  const last = useQuery({ queryKey: ["audit", "last-verify"], queryFn: () => get<Page<AuditEntry>>("/audit?action=audit_verify&limit=1") });
+  const verify = useMutation({
+    mutationFn: (a: string) => get<AuditVerification>(`/audit/verify${a ? `?anchor=${encodeURIComponent(a)}` : ""}`),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ["audit"] }),
+  });
+  const trimmed = anchor.trim();
+  const anchorError = trimmed && !ANCHOR.test(trimmed) ? "An anchor is <record id>:<64 hex digits>." : null;
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!anchorError) verify.mutate(trimmed);
+  };
+  const used = verify.variables ? Number(verify.variables.split(":")[0]) : null;
+  const prev = last.data?.items[0];
+  return (
+    <Card title="Integrity" className="mb-6">
+      <p className="mb-4 max-w-3xl text-sm text-muted">
+        Every record carries a hash of itself and the record before it. Verifying recomputes the whole chain: a changed, inserted or deleted record breaks it. Records removed from the end show only against an anchor noted
+        earlier (the server prints one at start; <code>opspilot-server verify-audit</code> and backup manifests have one too).
+      </p>
+      <form onSubmit={submit} className="flex flex-wrap items-end gap-3">
+        <div className="min-w-0 flex-1 basis-96">
+          <Field label="Anchor (optional)" hint="<record id>:<hash>, as noted earlier" error={anchorError}>
+            {(id, d) => <input id={id} aria-describedby={d} aria-invalid={!!anchorError} className="input font-mono text-xs" value={anchor} onChange={(e) => setAnchor(e.target.value)} spellCheck={false} autoComplete="off" />}
+          </Field>
+        </div>
+        <button type="submit" className="btn btn-primary mb-6" disabled={verify.isPending || !!anchorError}>
+          {verify.isPending && <Loader2 size={15} className="animate-spin" aria-hidden />}
+          {verify.isSuccess || verify.isError ? "Verify again" : "Verify now"}
+        </button>
+      </form>
+      <div aria-live="polite" className="space-y-3">
+        {verify.isPending && <Spinner label="Verifying every record…" />}
+        {verify.isError && (
+          <div role="alert" className="rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm">
+            <p className="font-semibold">The verification could not be completed</p>
+            <p className="mt-1">{verify.error.message} Nothing was verified: this is not a result.</p>
+          </div>
+        )}
+        {verify.isSuccess && !verify.isPending && <VerifyResult r={verify.data} anchorId={used} />}
+      </div>
+      <p className="mt-4 text-sm text-muted">
+        {prev ? (
+          <>
+            Last verification: <Time at={prev.at} /> by {prev.actor ?? "anonymous"}, <span className={prev.outcome === "ok" ? "" : "font-medium text-bad"}>{prev.outcome === "ok" ? "intact" : "broken"}</span>
+            {prev.detail && <> ({prev.detail})</>}.
+          </>
+        ) : last.isSuccess ? (
+          "Not verified from the dashboard or API yet."
+        ) : null}
+      </p>
+    </Card>
+  );
+}
+
 export function Audit() {
   const q = useInfiniteQuery({
     queryKey: ["audit"],
@@ -367,6 +489,7 @@ export function Audit() {
   return (
     <>
       <PageHeader title="Audit log" description="Sign-ins, account and policy changes, enrollments, revocations and every operate or disruptive request, newest first. Entries never hold passwords or tokens." />
+      <AuditVerify />
       <ErrorNote error={q.error} />
       <Card>
         {q.isLoading ? (
