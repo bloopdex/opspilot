@@ -15,6 +15,8 @@ const BASE = `http://127.0.0.1:${PORT}`;
 test.describe.configure({ mode: "serial" });
 
 async function axe(page: Page, what: string) {
+  // No colour transitions while the theme flips: axe must measure final colours, not a 120 ms blend.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.waitForLoadState("networkidle");
   for (const theme of ["light", "dark"]) {
     await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
