@@ -24,7 +24,7 @@ are the [ADRs](docs/adr/INDEX.md). The threat analysis is [docs/threat-model.md]
 
 | Crate | Role | Key modules |
 |---|---|---|
-| `opspilot-core` | Shared by all three binaries; no I/O | `actions` (typed catalog, validation), `policy` (agent.toml parsing and authorization), `protocol` (wire types), `sign` (Ed25519 via `ring`, message formats) |
+| `opspilot-core` | Shared by all three binaries | `actions` (typed catalog, validation), `policy` (agent.toml parsing and authorization), `protocol` (wire types), `sign` (Ed25519 via `ring`, message formats), `net` (the metadata-address guard and the HTTP client for checks) |
 | `opspilot-server` | Control plane and dashboard host | `api/*` (HTTP handlers), `engine` (dispatch wake-ups, job sweeper, metric rollups, HTTP/TCP checker), `store` (SQLite, migrations, audit), `controls` (emergency stop, role policy), `crypto` (passwords, tokens, signing key), `config` (settings, transport rules), `web` (static dashboard) |
 | `opspilot-agent` | Runs on managed servers | `main` (enroll, heartbeat thread, poll loop, job verification), `exec` (actions, argv runner, service managers, log tail), `collect` (metrics), `state` (identity, ledger, spool), `client` (HTTPS, signed requests) |
 | `opspilot-cli` | The `opspilot` command | One file: commands, API client, tables, exit codes |

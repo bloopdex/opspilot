@@ -21,7 +21,7 @@ Inventory, monitoring, checks and single remote operations, from the dashboard a
   result is `lost`, never `succeeded`.
 - [x] Emergency stop, revocation (the agent exits with code 3), audit log.
 - [x] CLI with token login, `--json` and documented exit codes.
-- [x] Tests: unit, in-process API, real processes, and the browser with axe. CI on Linux and Windows. Container
+- [x] Tests: unit, in-process API, real processes, and the browser with axe. An independent security review with its findings fixed. CI on Linux and Windows. Container
   image. Release archives with checksums.
 
 ## 2.0: Procedures, automation, incidents and dependencies

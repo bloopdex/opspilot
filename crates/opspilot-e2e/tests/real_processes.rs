@@ -9,21 +9,20 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 fn bin(name: &str) -> PathBuf {
-    // tests run from target/<profile>/deps; the binaries are in target/<profile>.
-    let dir = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let p = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    assert!(
-        p.exists(),
-        "{} is missing: run `cargo build --workspace` before the e2e tests",
-        p.display()
-    );
-    p
+    // The test runs from somewhere under target/<profile> (deps/, or build/<crate>/<hash>/ with newer cargo build
+    // directories); the binaries are in target/<profile>.
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let exe = std::env::current_exe().unwrap();
+    exe.ancestors()
+        .skip(1)
+        .map(|d| d.join(&file))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "{file} not found above {}: run `cargo build --workspace` before the e2e tests",
+                exe.display()
+            )
+        })
 }
 
 struct Proc {

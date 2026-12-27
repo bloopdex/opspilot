@@ -140,18 +140,7 @@ pub struct CheckOutcome {
     pub error: Option<String>,
 }
 
-/// Addresses a check must never reach: cloud metadata services (threat model T15).
-pub fn forbidden_addr(ip: std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v4) => v4.octets()[0] == 169 && v4.octets()[1] == 254,
-        std::net::IpAddr::V6(v6) => {
-            v6.segments()[0] == 0xfd00 && v6.segments()[1] == 0x0ec2
-                || v6
-                    .to_ipv4_mapped()
-                    .is_some_and(|m| m.octets()[0] == 169 && m.octets()[1] == 254)
-        }
-    }
-}
+use opspilot_core::net::forbidden_addr;
 
 /// host:port of a check target (`http(s)://host[:port]/…` or `host:port`).
 pub fn target_host_port(kind: &str, target: &str) -> Option<(String, u16)> {
@@ -190,7 +179,7 @@ fn resolve_allowed(host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, S
     }
     if addrs.iter().any(|a| forbidden_addr(a.ip())) {
         return Err(format!(
-            "{host} resolves to a link-local metadata address; refused"
+            "{host} resolves to a cloud metadata address; refused"
         ));
     }
     Ok(addrs)
@@ -224,13 +213,11 @@ pub fn run_check(c: &CheckSpec) -> CheckOutcome {
             Err(e) => fail(format!("connect to {}: {e}", addrs[0]), None, None),
         };
     }
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .user_agent(format!("opspilot-check/{}", opspilot_core::VERSION))
-        .build()
-        .new_agent();
+    // The guarded client checks the addresses it connects to again (DNS rebinding after resolve_allowed).
+    let agent = opspilot_core::net::check_client(
+        timeout,
+        &format!("opspilot-check/{}", opspilot_core::VERSION),
+    );
     match agent.get(&c.target).call() {
         Ok(mut res) => {
             let ms = started.elapsed().as_millis() as i64;

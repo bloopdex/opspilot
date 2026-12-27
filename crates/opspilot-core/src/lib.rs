@@ -4,8 +4,10 @@
 //! - [`policy`]: the agent's local policy, the second authorization step (threat model B4).
 //! - [`protocol`]: the agent protocol v1 wire types.
 //! - [`sign`]: Ed25519 request and job signatures (ADR-005).
+//! - [`net`]: the address guard for network checks (threat model T15).
 
 pub mod actions;
+pub mod net;
 pub mod policy;
 pub mod protocol;
 pub mod sign;

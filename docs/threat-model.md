@@ -47,7 +47,7 @@ marked **(untested)**.
 | T12 | **Unauthorized infrastructure access** via OpsPilot as a pivot | No interactive shell, no file upload, no arbitrary URLs from agents (HTTP checks from agents only if the agent policy allows them; response bodies never returned); emergency stop halts all execution. |
 | T13 | **Web attacks** (XSS, CSRF, clickjacking, DNS rebinding) | React escaping, strict CSP (`script-src 'self'`), SameSite=Strict HttpOnly cookie + CSRF header token, Origin check, Host allow-list, `frame-ancestors 'none'`. |
 | T14 | **Path traversal** | Static file server resolves component-wise; log sources are names mapped by the agent policy, never paths from the network. |
-| T15 | **SSRF from control-plane checks** | Checks are created by operators only; cloud metadata addresses (169.254.0.0/16, fd00:ec2::254) are refused; response bodies are not stored. |
+| T15 | **SSRF from control-plane checks** | Checks are created by operators only. Cloud metadata addresses (169.254.0.0/16, 100.100.100.200, 192.0.0.192, fd00:ec2::/32, and their IPv4-mapped, IPv4-compatible and NAT64 spellings) are refused **in the resolver the HTTP client connects through**, so DNS rebinding between a check and the connection cannot bypass it. Redirects are not followed; response bodies are not stored. Agent-side checks use the same guard and are off by default. |
 | T16 | **Resource exhaustion** | Request rate limits per client, body size limits, output size caps on the agent (64 KiB per stream), execution timeouts with process kill, bounded long-poll. |
 
 ## Emergency mechanisms
@@ -66,3 +66,32 @@ marked **(untested)**.
 - The control plane signing key is stored on disk next to the database; an attacker with file access to the
   control plane host can sign jobs. Mitigated by B4, not prevented.
 - Clock skew greater than 5 minutes breaks agent authentication; documented in troubleshooting.
+- The agent-request nonce table is in memory. For up to 5 minutes after a control-plane restart, a request captured
+  before the restart could be replayed. Capturing one requires breaking TLS. A replayed poll could claim a job, which
+  the real agent then never runs (it becomes `lost`), but it cannot make anything run.
+- Viewers can read the output of every execution. Do not pass secrets as command arguments, and do not define
+  commands that print secrets.
+- Five failed sign-ins lock an account for 15 minutes. Anyone who knows a username can lock it (a denial of service,
+  not access). The emergency recovery is `opspilot-server reset-password` on the host.
+- Behind a reverse proxy (`--behind-proxy`), the client address comes from `X-Forwarded-For`. If the server is also
+  reachable directly, a client can spoof that header and evade per-address rate limits. Bind to loopback or a
+  private interface when behind a proxy.
+- On Windows, a timed-out command's own child processes are not killed (no job object yet). On Unix, the whole
+  process group is killed.
+
+## Security review (1.0)
+
+An independent review (2026-12-27) of the agent, the policy, the protocol and the API found no way to bypass the
+two authorizations, the signatures or the at-most-once ledger. It confirmed six issues, all fixed before 1.0.0:
+
+| # | Severity | Issue | Fix |
+|---|---|---|---|
+| 1 | High | HTTP checks resolved the host twice (check, then connect): DNS rebinding could reach a metadata service, with `body_contains` as an oracle | The address guard runs in the HTTP client's resolver; the blocklist covers more metadata addresses and spellings |
+| 2 | Medium | Agent `check.http` had no metadata guard; agent `check.tcp` missed IPv4-mapped addresses | One guard in `opspilot-core`, used by the server and the agent |
+| 3 | Medium | A command leaving a background process with its output open hung the job (and could fill all four job slots) | Output pipes are drained for at most 5 s after exit; job slots are released even on panic |
+| 4 | Medium-low | Job ids were not validated: a forged or compromised control plane could name spool files outside the spool | Ids must match `job_` + 32 hex digits; only verified jobs enter the ledger |
+| 5 | Low | The host's per-command `timeout_secs` was not applied by the agent | The shorter of the job's and the host's timeout applies |
+| 6 | Low | The loopback check for plain-HTTP enrollment searched the URL text | The URL is parsed and its host compared exactly |
+
+Also hardened: one-pass argument substitution (a value containing `{other}` stays literal), journald units
+validated like service names, and overflow-safe time arithmetic in signature checks.

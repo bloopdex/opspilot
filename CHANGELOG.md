@@ -35,5 +35,9 @@ First release: safe, explainable remote operations with inventory and monitoring
   with `--json` and documented exit codes.
 - **Packaging**: container image (non-root, distroless), Compose file with Caddy, systemd units, agent installer,
   example policy; release archives for Linux x86_64, Windows x86_64 and macOS arm64 with SHA-256 checksums.
+- **Security review**: an independent review before release; its six confirmed findings (DNS rebinding in HTTP
+  checks, metadata guard on agent checks, a hang on commands that leave a daemon holding their output, job-id
+  validation, host command timeouts, the plain-HTTP enrollment check) are fixed, with tests
+  ([docs/threat-model.md](docs/threat-model.md#security-review-10)).
 - **Documentation**: installation, configuration, operations, security, threat model, agent architecture, API, CLI,
   troubleshooting, backup and restore, upgrading, development, and ADRs 001–008.

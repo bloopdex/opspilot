@@ -118,6 +118,18 @@ fn main() -> ExitCode {
     }
 }
 
+/// Whether the URL's host (parsed, not searched for) is this machine.
+fn is_loopback_url(url: &str) -> bool {
+    url.parse::<ureq::http::Uri>().is_ok_and(|u| {
+        u.host().is_some_and(|h| {
+            h.eq_ignore_ascii_case("localhost")
+                || h.trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        })
+    })
+}
+
 fn enroll(
     url: &str,
     token: &str,
@@ -131,11 +143,7 @@ fn enroll(
                 .into(),
         );
     }
-    if url.starts_with("http://")
-        && !(url.contains("://127.0.0.1")
-            || url.contains("://localhost")
-            || url.contains("://[::1]"))
-    {
+    if url.starts_with("http://") && !is_loopback_url(url) {
         return Err(
             "plain http:// is accepted only for a control plane on this machine; use https://"
                 .into(),
@@ -179,6 +187,7 @@ fn enroll(
 /// Checks a job before anything runs: signed by the pinned control-plane key, addressed to this agent, not expired,
 /// not issued in the future. (Replay is checked against the ledger by the caller.)
 pub fn verify_job(sj: &SignedJob, agent_id: &str, cp_key: &[u8], now: i64) -> Result<(), String> {
+    valid_job_id(&sj.job.id)?;
     if !sign::verify(cp_key, &sign::job_message(&sj.job), &sj.signature) {
         return Err(
             "the job signature does not verify against the pinned control-plane key".into(),
@@ -190,13 +199,30 @@ pub fn verify_job(sj: &SignedJob, agent_id: &str, cp_key: &[u8], now: i64) -> Re
             sj.job.agent_id
         ));
     }
-    if now > sj.job.expires_at + MAX_SKEW_SECS {
+    if now > sj.job.expires_at.saturating_add(MAX_SKEW_SECS) {
         return Err("the job expired before it arrived".into());
     }
-    if sj.job.issued_at > now + MAX_SKEW_SECS {
+    if sj.job.issued_at > now.saturating_add(MAX_SKEW_SECS) {
         return Err("the job was issued in the future (clock skew?)".into());
     }
     Ok(())
+}
+
+/// Job ids name files in the spool and lines in the ledger: only the control plane's own format is accepted.
+fn valid_job_id(id: &str) -> Result<(), String> {
+    match id.strip_prefix("job_") {
+        Some(h)
+            if h.len() == 32
+                && h.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) =>
+        {
+            Ok(())
+        }
+        _ => Err(format!(
+            "malformed job id {:?}",
+            id.chars().take(80).collect::<String>()
+        )),
+    }
 }
 
 struct Agent {
@@ -278,7 +304,14 @@ impl Agent {
 
     fn handle(self: &Arc<Self>, sj: SignedJob) {
         let now = now();
-        {
+        if let Err(e) = valid_job_id(&sj.job.id) {
+            // Nothing can be reported for an id that cannot name a spool file.
+            eprintln!("opspilot-agent: dropping a job: {e}");
+            return;
+        }
+        let verified = verify_job(&sj, &self.identity.agent_id, &self.cp_key, now);
+        if verified.is_ok() {
+            // Only a verified job takes a ledger entry; it is fsynced before the job starts (at most once).
             let mut ledger = self.ledger.lock().unwrap_or_else(|p| p.into_inner());
             if ledger.contains(&sj.job.id) {
                 eprintln!(
@@ -295,7 +328,7 @@ impl Agent {
                 return;
             }
         }
-        let result = match verify_job(&sj, &self.identity.agent_id, &self.cp_key, now) {
+        let result = match verified {
             Err(why) => JobResult {
                 job_id: sj.job.id.clone(),
                 status: ResultStatus::Rejected,
@@ -425,8 +458,15 @@ fn run(policy_path: &Path, state_dir: &Path) -> ExitCode {
                 let a = agent.clone();
                 a.busy.fetch_add(1, Ordering::SeqCst);
                 std::thread::spawn(move || {
-                    a.handle(sj);
-                    a.busy.fetch_sub(1, Ordering::SeqCst);
+                    // Released on drop, so a panicking job does not hold a slot forever.
+                    struct Slot(Arc<Agent>);
+                    impl Drop for Slot {
+                        fn drop(&mut self) {
+                            self.0.busy.fetch_sub(1, Ordering::SeqCst);
+                        }
+                    }
+                    let slot = Slot(a);
+                    slot.0.handle(sj);
                 });
             }
             Ok(PollResponse { job: None }) => {
@@ -454,7 +494,7 @@ mod tests {
     fn jobs_are_verified_before_anything_runs() {
         let (cp, _) = sign::Signer::generate();
         let job = Job {
-            id: "job_1".into(),
+            id: format!("job_{}", "0123456789abcdef".repeat(2)),
             agent_id: "agt_me".into(),
             action: "system.info".into(),
             params: Default::default(),
@@ -496,5 +536,37 @@ mod tests {
         let mut tampered = sj.clone();
         tampered.job.action = "service.restart".into();
         assert!(verify_job(&tampered, "agt_me", &k, 1010).is_err());
+    }
+
+    #[test]
+    fn job_ids_cannot_name_other_files() {
+        assert!(valid_job_id(&format!("job_{}", "ab".repeat(16))).is_ok());
+        for bad in [
+            "../identity",
+            "job_../../x",
+            "job_1",
+            &format!("job_{}\n1 job_x", "ab".repeat(16)),
+            &format!("job_{}", "AB".repeat(16)),
+        ] {
+            assert!(valid_job_id(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn plain_http_only_for_this_machine() {
+        for ok in [
+            "http://127.0.0.1:8080",
+            "http://localhost",
+            "http://[::1]:9/x",
+        ] {
+            assert!(is_loopback_url(ok), "{ok}");
+        }
+        for bad in [
+            "http://evil.example/?x=://localhost",
+            "http://127.0.0.1.evil.example",
+            "http://10.0.0.1",
+        ] {
+            assert!(!is_loopback_url(bad), "{bad}");
+        }
     }
 }

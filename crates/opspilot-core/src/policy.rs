@@ -106,6 +106,32 @@ fn thirty() -> u64 {
     30
 }
 
+/// Replaces each `{name}` in one left-to-right pass: a substituted value is never scanned again, so a value that
+/// contains `{other}` stays literal.
+fn substitute(template: &str, values: &BTreeMap<&str, &str>) -> String {
+    let (mut out, mut rest) = (String::new(), template);
+    while let Some(i) = rest.find('{') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        match after
+            .find('}')
+            .map(|j| &after[..j])
+            .and_then(|n| values.get(n).map(|v| (n, v)))
+        {
+            Some((n, v)) => {
+                out.push_str(v);
+                rest = &after[n.len() + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// A loaded, validated policy.
 #[derive(Debug)]
 pub struct AgentPolicy {
@@ -164,10 +190,15 @@ impl AgentPolicy {
             }
             match (&l.file, &l.journald_unit) {
                 (Some(f), None) if !f.is_empty() => {}
-                (None, Some(u)) if !u.is_empty() => {}
+                (None, Some(u))
+                    if crate::actions::validate(
+                        "service.status",
+                        &serde_json::json!({ "unit": u }),
+                    )
+                    .is_ok() => {}
                 _ => {
                     return Err(format!(
-                        "agent policy: log source {} needs exactly one of file or journald_unit",
+                        "agent policy: log source {} needs exactly one of file or journald_unit (a valid unit name)",
                         l.name
                     ));
                 }
@@ -320,17 +351,7 @@ impl AgentPolicy {
                     }
                     values.insert(arg.as_str(), v);
                 }
-                let argv = c
-                    .argv
-                    .iter()
-                    .map(|a| {
-                        let mut out = a.clone();
-                        for (k, v) in &values {
-                            out = out.replace(&format!("{{{k}}}"), v);
-                        }
-                        out
-                    })
-                    .collect();
+                let argv = c.argv.iter().map(|a| substitute(a, &values)).collect();
                 Ok(Resolved::Command {
                     argv,
                     timeout_secs: c.timeout_secs,
@@ -467,6 +488,37 @@ version = "[0-9]{1,6}"
         let caps = p.capabilities();
         assert!(caps.actions.contains(&"system.info".to_string()));
         assert!(!caps.actions.iter().any(|a| a.starts_with("service.")));
+    }
+
+    #[test]
+    fn substituted_values_are_never_expanded_again() {
+        let values = BTreeMap::from([("a", "{b}"), ("b", "x")]);
+        assert_eq!(substitute("{a}-{b}-{c}-{", &values), "{b}-x-{c}-{");
+        let p = AgentPolicy::parse(
+            "[execution]\nallow = [\"observe\"]\n[[commands]]\nname = \"t\"\nargv = [\"echo\", \"{a}\", \"{b}\"]\nclass = \"observe\"\n[commands.args]\na = \"[{}a-z]{1,9}\"\nb = \"[a-z]{1,9}\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            auth(
+                &p,
+                "command.run",
+                json!({"name": "t", "args": {"a": "{b}", "b": "x"}})
+            )
+            .unwrap(),
+            Resolved::Command {
+                argv: vec!["echo".into(), "{b}".into(), "x".into()],
+                timeout_secs: 30
+            }
+        );
+    }
+
+    #[test]
+    fn journald_units_must_be_unit_names() {
+        let bad = "[[logs]]\nname = \"j\"\njournald_unit = \"--since=all\"\n";
+        assert!(AgentPolicy::parse(bad).is_err());
+        assert!(
+            AgentPolicy::parse("[[logs]]\nname = \"j\"\njournald_unit = \"app.service\"\n").is_ok()
+        );
     }
 
     #[test]

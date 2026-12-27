@@ -78,8 +78,9 @@ Secrets are never logged and never returned after creation.
 - Host-header checking accepts only the public URL's host and `--allowed-hosts`.
 - Responses carry a strict Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff` and `no-referrer`.
 - Managed servers open no ports. Agents connect out over HTTPS.
-- Control-plane checks (`check.http`/`check.tcp`) refuse link-local metadata addresses (`169.254.0.0/16`,
-  `fd00:ec2::/32`) and do not follow redirects. Agent-side network checks are off unless `[network_checks] enabled =
+- HTTP and TCP checks, on the control plane and on agents, refuse cloud metadata addresses (`169.254.0.0/16`,
+  `100.100.100.200`, `192.0.0.192`, `fd00:ec2::/32`, in any IPv6 spelling). The guard runs where the connection is
+  made, so DNS rebinding cannot bypass it. Redirects are not followed. Agent-side network checks are off unless `[network_checks] enabled =
   true`, because an agent inside a private network could be used as a pivot.
 
 ## Audit log
@@ -103,3 +104,7 @@ the server back, enroll a new agent. The old key is never accepted again.
 - The control-plane signing key is a file. Anyone who can read the data directory can sign jobs. Every agent still
   enforces its own policy.
 - No approvals (two-person rule) yet. Planned for 2.0.
+- Viewers can read every execution's output: never pass secrets as command arguments.
+- Behind a proxy, bind the server to loopback or a private interface: client addresses come from
+  `X-Forwarded-For`, which a direct client could spoof to evade rate limits.
+- More residual risks and the 1.0 security review: [threat-model.md](threat-model.md#security-review-10).

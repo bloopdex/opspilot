@@ -93,12 +93,13 @@ pub fn verify_agent(
         .parse()
         .map_err(|_| unauthorized("unauthenticated", "missing or invalid x-opspilot-time"))?;
     let now = store::now();
-    if (now - time).abs() > MAX_SKEW_SECS {
+    // abs_diff: an attacker-chosen time (e.g. i64::MIN) must not overflow before the signature is checked.
+    if now.abs_diff(time) > MAX_SKEW_SECS as u64 {
         return Err(unauthorized(
             "clock_skew",
             format!(
                 "the agent's clock differs from the control plane's by {} s (limit {MAX_SKEW_SECS} s); fix NTP on the host",
-                now - time
+                now.abs_diff(time)
             ),
         ));
     }

@@ -37,21 +37,34 @@ pub struct RunOut {
 }
 
 /// Reads a stream to the end, keeping at most MAX_OUTPUT_BYTES (the rest is drained so the child never blocks).
-fn capture(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<(Vec<u8>, bool)> {
+type Captured = std::sync::Arc<std::sync::Mutex<(Vec<u8>, bool)>>;
+
+/// Reads a pipe on a thread into a shared buffer (capped); the receiver signals end of file.
+fn capture(mut r: impl Read + Send + 'static) -> (Captured, std::sync::mpsc::Receiver<()>) {
+    let buf: Captured = Default::default();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let shared = buf.clone();
     std::thread::spawn(move || {
-        let (mut kept, mut buf, mut cut) = (Vec::new(), [0u8; 8192], false);
-        loop {
-            match r.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let room = MAX_OUTPUT_BYTES.saturating_sub(kept.len());
-                    kept.extend_from_slice(&buf[..n.min(room)]);
-                    cut |= n > room;
-                }
-            }
+        let mut chunk = [0u8; 8192];
+        while let Ok(n @ 1..) = r.read(&mut chunk) {
+            let mut b = shared.lock().unwrap_or_else(|p| p.into_inner());
+            let room = MAX_OUTPUT_BYTES.saturating_sub(b.0.len());
+            b.0.extend_from_slice(&chunk[..n.min(room)]);
+            b.1 |= n > room;
         }
-        (kept, cut)
-    })
+        let _ = tx.send(());
+    });
+    (buf, rx)
+}
+
+/// How long to wait for the output pipes to close after the command ended. A process the command started in the
+/// background (a daemon) can keep them open forever; the job must still finish.
+const DRAIN: Duration = Duration::from_secs(5);
+
+fn drained((buf, done): (Captured, std::sync::mpsc::Receiver<()>)) -> (String, bool, bool) {
+    let open = done.recv_timeout(DRAIN).is_err();
+    let b = buf.lock().unwrap_or_else(|p| p.into_inner());
+    (String::from_utf8_lossy(&b.0).into_owned(), b.1, open)
 }
 
 /// Runs argv with a timeout. On Unix the child leads its own process group and the whole group is killed on timeout.
@@ -99,13 +112,16 @@ pub fn run_argv(argv: &[String], timeout: Duration) -> Result<RunOut, String> {
             Err(e) => return Err(format!("waiting for {prog}: {e}")),
         }
     };
-    let (o, c1) = out.join().unwrap_or_default();
-    let (e, c2) = err.join().unwrap_or_default();
+    let (stdout, c1, open1) = drained(out);
+    let (mut stderr, c2, open2) = drained(err);
+    if open1 || open2 {
+        stderr.push_str("\n[opspilot-agent: a process started by this command still holds its output open; output may be incomplete]\n");
+    }
     Ok(RunOut {
         exit: status.and_then(|s| s.code()),
-        stdout: String::from_utf8_lossy(&o).into_owned(),
-        stderr: String::from_utf8_lossy(&e).into_owned(),
-        truncated: c1 || c2,
+        stdout,
+        stderr,
+        truncated: c1 || c2 || open1 || open2,
         timed_out,
     })
 }
@@ -230,13 +246,6 @@ pub fn tail_file(path: &str, lines: usize) -> Result<(String, bool), String> {
     Ok((out, cut))
 }
 
-fn forbidden(ip: std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v) => v.octets()[0] == 169 && v.octets()[1] == 254,
-        std::net::IpAddr::V6(v) => v.segments()[0] == 0xfd00 && v.segments()[1] == 0x0ec2,
-    }
-}
-
 fn net_check(job: &Job) -> Result<Value, String> {
     use std::net::ToSocketAddrs;
     let p = &job.params;
@@ -249,8 +258,8 @@ fn net_check(job: &Job) -> Result<Value, String> {
             .map_err(|e| format!("cannot resolve {host}: {e}"))?
             .next()
             .ok_or("no address")?;
-        if forbidden(addr.ip()) {
-            return Err("link-local metadata addresses are refused".into());
+        if opspilot_core::net::forbidden_addr(addr.ip()) {
+            return Err("cloud metadata addresses are refused".into());
         }
         std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(10))
             .map_err(|e| format!("connect {addr}: {e}"))?;
@@ -259,12 +268,10 @@ fn net_check(job: &Job) -> Result<Value, String> {
         );
     }
     let url = p["url"].as_str().unwrap_or("");
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(15)))
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .build()
-        .new_agent();
+    let agent = opspilot_core::net::check_client(
+        Duration::from_secs(15),
+        &format!("opspilot-agent/{}", opspilot_core::VERSION),
+    );
     let res = agent.get(url).call().map_err(|e| e.to_string())?;
     let code = res.status().as_u16() as i64;
     let ok = match p.get("expect_status").and_then(Value::as_i64) {
@@ -347,7 +354,12 @@ pub fn execute(policy: &AgentPolicy, job: &Job) -> JobResult {
         Ok(x) => x,
         Err(e) => return reject(r, format!("refused by this host's policy: {e}")),
     };
-    let timeout = Duration::from_secs(job.timeout_secs.clamp(1, 600));
+    // The signed job carries a timeout; a host-defined command's own limit wins when it is shorter.
+    let host_limit = match &resolved {
+        Resolved::Command { timeout_secs, .. } => *timeout_secs,
+        _ => 600,
+    };
+    let timeout = Duration::from_secs(job.timeout_secs.min(host_limit).clamp(1, 600));
     let ran = |r: &mut JobResult, out: Result<RunOut, String>| match out {
         Ok(o) => {
             r.exit_code = o.exit;
@@ -491,6 +503,18 @@ mod tests {
         let t = Instant::now();
         let o = run_argv(&argv, Duration::from_secs(1)).unwrap();
         assert!(o.timed_out && t.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A command that leaves a background process holding its output still finishes (it used to hang forever).
+    #[cfg(unix)]
+    #[test]
+    fn a_daemon_holding_the_output_does_not_hang_the_job() {
+        let argv = ["sh", "-c", "sleep 60 & echo started"].map(String::from);
+        let t = Instant::now();
+        let o = run_argv(&argv, Duration::from_secs(30)).unwrap();
+        assert!(t.elapsed() < Duration::from_secs(15), "{:?}", t.elapsed());
+        assert_eq!(o.exit, Some(0));
+        assert!(o.stdout.starts_with("started") && o.truncated && o.stderr.contains("still holds"));
     }
 
     #[test]

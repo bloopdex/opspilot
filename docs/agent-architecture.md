@@ -74,14 +74,16 @@ checks). It is stored as `queued` and the agent's held poll request is woken.
 The control plane signs `opspilot-job-v1\n` followed by the job's JSON (fields in the order shown). Before running anything, the agent
 checks, in order:
 
-1. The signature verifies against the **pinned** control-plane key.
-2. `agent_id` is this agent, and the job has not expired.
-3. The job id is not already in the ledger (`executed.log`).
-4. **The local policy allows it**: the class is in `execution.allow`, `execution.enabled` is not false, and the
-   service, log source or command is defined. A refusal is reported as `rejected` with the reason.
+1. The job id has the control plane's format (`job_` and 32 hex digits). Anything else is dropped: the id names
+   a spool file.
+2. The signature verifies against the **pinned** control-plane key.
+3. `agent_id` is this agent, and the job has not expired.
+4. The job id is not already in the ledger (`executed.log`). The agent then **appends it and fsyncs the ledger**.
+5. **The local policy allows it**: the class is in `execution.allow`, `execution.enabled` is not false, and the
+   service, log source or command is defined.
 
-The agent then **appends the job id to the ledger and fsyncs it before starting**. A job therefore runs at most once,
-even across crashes and restarts. If the agent crashes mid-job, the job is never retried. The control plane reports
+A failure at steps 2–3 or 5 is reported as `rejected` with the reason. Nothing ran. Because the ledger entry is
+durable before the job starts, a job runs at most once, even across crashes and restarts. If the agent crashes mid-job, the job is never retried. The control plane reports
 it as `lost` once its deadline passes.
 
 ### Execution
@@ -89,7 +91,10 @@ it as `lost` once its deadline passes.
 - **No shell.** Commands run as argv arrays with a cleared environment (only `PATH`, `LANG=C.UTF-8` and, on Windows,
   `SYSTEMROOT`/`WINDIR`/`COMSPEC`). Arguments of named commands are matched in full against the policy's regular
   expression and passed as one argv element.
-- Output is capped at **64 KiB per stream** (`truncated` is set when it was cut).
+- Output is capped at **64 KiB per stream** (`truncated` is set when it was cut). If a process the command started in
+  the background keeps the output open, the agent waits at most 5 s after the command exits, then reports what it
+  has (with a note in stderr).
+- The timeout is the shorter of the job's and, for a named command, the host's `timeout_secs`.
 - On timeout, the whole process group is killed (Unix: `kill -KILL -- -pgid`).
 - Service control uses `systemctl` (optionally through `sudo -n`, see [configuration.md](configuration.md)) or
   `sc.exe`/`net` on Windows.
