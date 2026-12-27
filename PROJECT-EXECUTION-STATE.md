@@ -6,12 +6,12 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 | Field | Value |
 |---|---|
 | Target version | 4.0.0 |
-| Current version | 1.0.0 (prepared locally; see "Latest release") |
-| Lifecycle stage (SoT §15) | RELEASE (1.0) |
+| Current version | 1.0.0 |
+| Lifecycle stage (SoT §15) | EVOLUTION (toward 2.0) |
 | Current phase | 1.0 release; then Phase 4 (Procedures and Automation) for 2.0 |
 | Branch | `main` |
 | Repository | https://github.com/bloopdex/opspilot (public) |
-| Latest release | none published yet |
+| Latest release | v1.0.0, 2026-12-27: tag on `2cb16b3`, release run 52091648948, https://github.com/bloopdex/opspilot/releases/tag/v1.0.0 (3 archives + SHA256SUMS; Linux archive checked against it), image `ghcr.io/bloopdex/opspilot:1.0.0` (`sha256:806a47f6…`, pulled anonymously) |
 | Last updated | 2026-12-27 |
 
 ## Phases
@@ -36,7 +36,7 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 - [x] M3 CLI and real-process end-to-end tests (`ba41783`)
 - [x] M4 Dashboard with browser e2e and axe (`038f59a`)
 - [x] M5 Packaging, CI, docs (`86aabf9`); repository created; CI green on GitHub (run 52090619444: lint, test ubuntu-24.04 and windows-2025, supply-chain, web, docker)
-- [ ] M6 v1.0.0 released (tag, archives, checksums, image) and confirmed by GitHub
+- [x] M6 v1.0.0 released (tag, archives, checksums, image) and confirmed by GitHub
 - [ ] M7 v2.0.0 · M8 v3.0.0 · M9 v4.0.0
 
 ## Verified test results (local, Windows 11, Rust 1.99.1, Node 26, 2026-12-27)
@@ -93,11 +93,11 @@ Low); all are fixed in `b236fa9` with regression tests. Details: `docs/threat-mo
 - 1.0 uses the GitHub account `bloopdex` (authenticated with `gh`). No paid services and no real production hosts
   are used. Every execution test runs against local processes in temporary directories.
 
-## Remaining tasks (1.0)
+## Done after the 1.0 release
 
-1. Tag `v1.0.0`. Confirm the release, archives, checksums and image on GitHub.
-2. Logseq pages and the SoT change proposal with the verified release facts.
+- Logseq pages written: `S:\Logseq\pages\OpsPilot.md`, the Phase 0–9 pages, Testing, Architecture.
+- SoT change prepared, not applied: `docs/project/sot-change-proposal.md`.
 
 ## Next action
 
-Tag `v1.0.0` once CI on `main` is green, then verify the published release.
+Start 2.0 (ROADMAP.md § 2.0): procedures and automation policy, then alerts, incidents and dependencies.
