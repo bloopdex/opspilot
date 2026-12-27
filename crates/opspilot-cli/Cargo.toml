@@ -1,0 +1,28 @@
+[package]
+name = "opspilot-cli"
+description = "OpsPilot command-line interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "opspilot"
+path = "src/main.rs"
+
+[dependencies]
+opspilot-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+ureq.workspace = true
+rpassword = "7"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
