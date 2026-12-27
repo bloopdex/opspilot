@@ -1,0 +1,283 @@
+//! Health probes, the overview, the audit log, execution policy and the emergency stop (FR-31, FR-33, FR-60).
+
+use super::{ApiError, ApiResult, Auth, Body, Page, Q, Role, Shared, paged};
+use crate::controls;
+use crate::engine;
+use crate::store::{self, Audit, audit, iso};
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use opspilot_core::actions::Class;
+use rusqlite::params;
+use serde::Deserialize;
+use serde_json::{Value as J, json};
+
+pub fn routes() -> Router<Shared> {
+    Router::new()
+        .route("/overview", get(overview))
+        .route("/audit", get(audit_log))
+        .route("/system/info", get(info))
+        .route("/system/policy", get(get_policy).put(put_policy))
+        .route("/system/emergency-stop", post(emergency_stop))
+}
+
+pub async fn healthz() -> &'static str {
+    "ok"
+}
+
+pub async fn readyz(State(s): State<Shared>) -> (StatusCode, &'static str) {
+    match s.db().query_row("SELECT 1", [], |r| r.get::<_, i64>(0)) {
+        Ok(_) => (StatusCode::OK, "ready"),
+        Err(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "state database unavailable",
+        ),
+    }
+}
+
+async fn info(State(s): State<Shared>, _a: Auth) -> ApiResult<Json<J>> {
+    let db = s.db();
+    Ok(Json(json!({
+        "version": opspilot_core::VERSION,
+        "protocol": { "min": opspilot_core::protocol::MIN_PROTOCOL, "max": opspilot_core::protocol::PROTOCOL },
+        "schema_version": store::schema_version(&db)?,
+        "transport": s.transport.as_str(),
+        "public_url": s.settings.public_url,
+        "uptime_secs": s.started.elapsed().as_secs(),
+        "emergency_stop": controls::emergency_stop(&db)?,
+        "control_plane_key": opspilot_core::sign::b64(&s.signer.public_key()),
+    })))
+}
+
+/// One request answers "is my infrastructure healthy, what is running, what failed".
+async fn overview(State(s): State<Shared>, _a: Auth) -> ApiResult<Json<J>> {
+    let db = s.db();
+    let now = store::now();
+    let mut counts = std::collections::BTreeMap::<&str, i64>::new();
+    let mut attention = vec![];
+    {
+        let mut st = db.prepare("SELECT id, name, agent_id IS NOT NULL, revoked_at IS NOT NULL, last_seen, services, last_metrics FROM servers")?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+                r.get::<_, bool>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, name, enrolled, revoked, last_seen, services, metrics) = row?;
+            let status = engine::agent_status(enrolled, revoked, last_seen, now);
+            *counts.entry(status).or_default() += 1;
+            let mut reasons = vec![];
+            if matches!(status, "stale" | "offline") {
+                reasons.push(format!(
+                    "agent {status}: last heartbeat {} s ago",
+                    last_seen.map_or(0, |t| now - t)
+                ));
+            }
+            if status == "online" {
+                let failed: Vec<String> = services
+                    .and_then(|s| {
+                        serde_json::from_str::<Vec<opspilot_core::protocol::ServiceState>>(&s).ok()
+                    })
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|s| s.state == "failed")
+                    .map(|s| s.unit)
+                    .collect();
+                if !failed.is_empty() {
+                    reasons.push(format!("failed service(s): {}", failed.join(", ")));
+                }
+                if let Some(m) = metrics.and_then(|m| {
+                    serde_json::from_str::<opspilot_core::protocol::MetricSample>(&m).ok()
+                }) {
+                    for d in &m.disks {
+                        if d.total > 0 && d.used as f64 / d.total as f64 >= 0.9 {
+                            reasons.push(format!(
+                                "disk {} at {:.0} %",
+                                d.mount,
+                                100.0 * d.used as f64 / d.total as f64
+                            ));
+                        }
+                    }
+                    if m.mem_total > 0 && m.mem_used as f64 / m.mem_total as f64 >= 0.95 {
+                        reasons.push(format!(
+                            "memory at {:.0} %",
+                            100.0 * m.mem_used as f64 / m.mem_total as f64
+                        ));
+                    }
+                }
+            }
+            if !reasons.is_empty() {
+                attention.push(json!({ "server": { "id": id, "name": name }, "status": status, "reasons": reasons }));
+            }
+        }
+    }
+    let checks: (i64, i64, i64) = db.query_row(
+        "SELECT count(*) FILTER (WHERE status = 'up'), count(*) FILTER (WHERE status = 'down'), count(*) FILTER (WHERE status = 'unknown') FROM checks WHERE enabled = 1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let mut st = db.prepare("SELECT id, name, target, last_error, status_since FROM checks WHERE enabled = 1 AND status = 'down' ORDER BY name")?;
+    let down_checks = st
+        .query_map([], |r| Ok(json!({ "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "target": r.get::<_, String>(2)?,
+                                         "error": r.get::<_, Option<String>>(3)?, "since": store::iso_opt(r.get(4)?) })))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let exec = |sql: &str| -> rusqlite::Result<Vec<J>> {
+        let mut st = db.prepare(sql)?;
+        st.query_map([now - 86_400], |r| {
+            Ok(json!({ "id": r.get::<_, i64>(0)?, "server": r.get::<_, String>(1)?, "summary": r.get::<_, String>(2)?,
+                       "status": r.get::<_, String>(3)?, "requested_by": r.get::<_, String>(4)?, "created_at": iso(r.get(5)?),
+                       "error": r.get::<_, Option<String>>(6)? }))
+        })?
+        .collect()
+    };
+    let running = exec(
+        "SELECT id, server_name, summary, status, requested_by, created_at, error FROM executions WHERE status IN ('queued', 'dispatched') AND created_at >= ?1 - 864000 ORDER BY id DESC LIMIT 20",
+    )?;
+    let failed = exec(
+        "SELECT id, server_name, summary, status, requested_by, created_at, error FROM executions WHERE status IN ('failed', 'rejected', 'timed_out', 'lost', 'expired') AND created_at >= ?1 ORDER BY id DESC LIMIT 10",
+    )?;
+    let (total24, ok24): (i64, i64) = db.query_row(
+        "SELECT count(*), count(*) FILTER (WHERE status = 'succeeded') FROM executions WHERE created_at >= ?1",
+        [now - 86_400],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(Json(json!({
+        "servers": counts, "attention": attention,
+        "checks": { "up": checks.0, "down": checks.1, "unknown": checks.2, "failing": down_checks },
+        "executions": { "active": running, "recent_failures": failed, "last_24h": { "total": total24, "succeeded": ok24 } },
+        "emergency_stop": controls::emergency_stop(&db)?,
+    })))
+}
+
+#[derive(Deserialize, Default)]
+struct AuditFilter {
+    actor: Option<String>,
+    action: Option<String>,
+    limit: Option<u32>,
+    cursor: Option<i64>,
+}
+
+async fn audit_log(State(s): State<Shared>, a: Auth, Q(f): Q<AuditFilter>) -> ApiResult<Json<J>> {
+    a.require(Role::Admin)?;
+    let page = Page {
+        limit: f.limit,
+        cursor: f.cursor,
+    };
+    let limit = page.limit();
+    let db = s.db();
+    let mut st = db.prepare(
+        "SELECT id, at, actor, action, target, outcome, ip, detail FROM audit
+         WHERE id < ?1 AND (?2 IS NULL OR actor = ?2) AND (?3 IS NULL OR action = ?3) ORDER BY id DESC LIMIT ?4",
+    )?;
+    let items = st
+        .query_map(params![page.before(), f.actor, f.action, limit + 1], |r| {
+            let id: i64 = r.get(0)?;
+            Ok((id, json!({ "id": id, "at": iso(r.get(1)?), "actor": r.get::<_, Option<String>>(2)?, "action": r.get::<_, String>(3)?,
+                            "target": r.get::<_, Option<String>>(4)?, "outcome": r.get::<_, String>(5)?,
+                            "ip": r.get::<_, Option<String>>(6)?, "detail": r.get::<_, Option<String>>(7)? })))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(paged(items, limit))
+}
+
+fn policy_json(db: &rusqlite::Connection) -> ApiResult<J> {
+    let mut roles = serde_json::Map::new();
+    for c in [Class::Observe, Class::Operate, Class::Disruptive] {
+        roles.insert(
+            c.as_str().into(),
+            json!(controls::required_role(db, c)?.as_str()),
+        );
+    }
+    Ok(json!({ "required_role": roles }))
+}
+
+async fn get_policy(State(s): State<Shared>, _a: Auth) -> ApiResult<Json<J>> {
+    Ok(Json(policy_json(&s.db())?))
+}
+
+#[derive(Deserialize)]
+struct PolicyReq {
+    required_role: std::collections::BTreeMap<String, Role>,
+}
+
+async fn put_policy(
+    State(s): State<Shared>,
+    a: Auth,
+    Body(r): Body<PolicyReq>,
+) -> ApiResult<Json<J>> {
+    a.require(Role::Admin)?;
+    let db = s.db();
+    for (class, role) in &r.required_role {
+        let c = Class::parse(class)
+            .ok_or_else(|| ApiError::bad_request(format!("unknown class {class:?}")))?;
+        controls::set_required_role(&db, c, *role).map_err(ApiError::bad_request)?;
+    }
+    let p = policy_json(&db)?;
+    audit(
+        &db,
+        Audit {
+            actor: Some(&a.username),
+            action: "policy_update",
+            target: None,
+            outcome: "ok",
+            ip: Some(&a.ip),
+            detail: Some(p["required_role"].to_string()),
+        },
+    );
+    Ok(Json(p))
+}
+
+#[derive(Deserialize)]
+struct StopReq {
+    enabled: bool,
+    reason: Option<String>,
+}
+
+async fn emergency_stop(
+    State(s): State<Shared>,
+    a: Auth,
+    Body(r): Body<StopReq>,
+) -> ApiResult<Json<J>> {
+    a.require(Role::Admin)?;
+    let db = s.db();
+    let record = r.enabled.then(|| {
+        format!(
+            "{} at {}: {}",
+            a.username,
+            iso(store::now()),
+            r.reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .unwrap_or("no reason given")
+                .chars()
+                .take(300)
+                .collect::<String>()
+        )
+    });
+    controls::set_emergency_stop(&db, record.as_deref())?;
+    // While stopped, queued jobs stay queued (and expire if the stop lasts longer than their TTL).
+    audit(
+        &db,
+        Audit {
+            actor: Some(&a.username),
+            action: if r.enabled {
+                "emergency_stop_on"
+            } else {
+                "emergency_stop_off"
+            },
+            target: None,
+            outcome: "ok",
+            ip: Some(&a.ip),
+            detail: record.clone(),
+        },
+    );
+    Ok(Json(json!({ "emergency_stop": record })))
+}
