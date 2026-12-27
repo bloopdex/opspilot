@@ -90,6 +90,22 @@ export interface Page<T> {
 }
 
 export type Class = "observe" | "operate" | "disruptive";
+
+/** GET /audit/verify (4.0; anchor_status and verified_at 4.1). */
+export interface AuditVerification {
+  intact: boolean;
+  records: number;
+  last_id: number;
+  head: string;
+  /** `<last_id>:<head>`: note it elsewhere to detect later removals. */
+  anchor: string;
+  anchor_matches: boolean | null;
+  /** With an anchor: its record is there with that hash, with another hash, or gone. */
+  anchor_status: "matches" | "differs" | "missing" | null;
+  broken_at: number | null;
+  reason: string | null;
+  verified_at: string;
+}
 export type AgentStatus = "not_enrolled" | "enrolled" | "online" | "stale" | "offline" | "revoked";
 
 export interface Disk {

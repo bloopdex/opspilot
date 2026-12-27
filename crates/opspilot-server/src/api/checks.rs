@@ -146,7 +146,9 @@ async fn create(
     super::inventory::validate_name("check", &name)?;
     let kind = r.kind.clone().unwrap_or_default();
     let target = r.target.clone().unwrap_or_default();
-    let (interval, timeout) = (r.interval_secs.unwrap_or(60), r.timeout_secs.unwrap_or(10));
+    let interval = r.interval_secs.unwrap_or(60);
+    // The default timeout stays under a short interval, so `--interval 10` alone is accepted.
+    let timeout = r.timeout_secs.unwrap_or((interval - 1).clamp(1, 10));
     validate(
         &kind,
         &target,
@@ -194,6 +196,22 @@ async fn create(
     Ok((StatusCode::CREATED, Json(load(&db, id)?)))
 }
 
+/// A check that an automation's alert rule watches decides when that automation runs: retargeting, disabling or
+/// deleting it (which deletes the rule and the automation) needs the role the automation needs to change.
+fn guard_automated(db: &rusqlite::Connection, a: &Auth, check: i64) -> ApiResult<()> {
+    let n: i64 = db.query_row(
+        "SELECT count(*) FROM automations au JOIN alert_rules r ON r.id = au.alert_rule_id WHERE r.check_id = ?1",
+        [check],
+        |r| r.get(0),
+    )?;
+    if n > 0 && a.role < Role::Admin {
+        return Err(ApiError::forbidden(
+            "an automation runs when this check fails; changing or deleting it needs the admin role",
+        ));
+    }
+    Ok(())
+}
+
 async fn update(
     State(s): State<Shared>,
     a: Auth,
@@ -203,6 +221,7 @@ async fn update(
     a.require(Role::Operator)?;
     let db = s.db();
     let cur = load(&db, id)?;
+    guard_automated(&db, &a, id)?;
     let kind = r
         .kind
         .clone()
@@ -268,6 +287,7 @@ async fn remove(
     a.require(Role::Operator)?;
     let db = s.db();
     let name = load(&db, id)?["name"].as_str().unwrap_or("").to_string();
+    guard_automated(&db, &a, id)?;
     confirmed(&r.confirm, &name)?;
     db.execute("DELETE FROM checks WHERE id = ?1", [id])?;
     audit(

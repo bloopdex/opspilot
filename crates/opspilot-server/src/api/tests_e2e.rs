@@ -723,6 +723,23 @@ fn checks_validation_and_web_guards() {
         .0,
         201
     );
+    // The default timeout fits a 10 s interval (it was 10, which the interval rule refused).
+    let short = c.post(
+        "/api/v1/checks",
+        json!({"name": "fast", "kind": "tcp", "target": "db.internal:5432", "interval_secs": 10}),
+    );
+    assert_eq!(short.0, 201, "{}", short.1);
+    assert_eq!(short.1["timeout_secs"], 9);
+    let fast = short.1["id"].as_i64().unwrap();
+    assert_eq!(
+        c.call(
+            "DELETE",
+            &format!("/api/v1/checks/{fast}"),
+            Some(json!({"confirm": "fast"}))
+        )
+        .0,
+        204
+    );
     for bad in [
         json!({"name": "x", "kind": "http", "target": "file:///etc/passwd"}),
         json!({"name": "x", "kind": "tcp", "target": "db"}),

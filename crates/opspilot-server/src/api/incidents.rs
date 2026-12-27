@@ -444,15 +444,24 @@ fn load_incident(db: &Connection, id: i64, scope: Option<&str>) -> ApiResult<J> 
                 .collect::<rusqlite::Result<_>>()?,
         ))
     };
-    v["timeline"] = list(
-        "SELECT at, actor, kind, message, ref_id FROM incident_events WHERE incident_id = ?1 ORDER BY id",
-        |r| {
+    // Execution and alert events name a server: a group-limited user sees only those of their servers.
+    v["timeline"] = J::Array(
+        db.prepare(&format!(
+            "SELECT at, actor, kind, message, ref_id FROM incident_events WHERE incident_id = ?1
+               AND (?2 IS NULL OR kind NOT IN ('execution', 'alert', 'severity')
+                 OR (kind = 'execution' AND ref_id IN (SELECT id FROM executions WHERE {0}))
+                 OR (kind IN ('alert', 'severity') AND ref_id IN (SELECT id FROM alerts WHERE {0})))
+             ORDER BY id",
+            super::server_in_scope("server_id", 2)
+        ))?
+        .query_map(params![id, scope], |r| {
             Ok(
                 json!({"at": iso(r.get(0)?), "actor": r.get::<_, Option<String>>(1)?, "kind": r.get::<_, String>(2)?,
                 "message": r.get::<_, String>(3)?, "ref_id": r.get::<_, Option<i64>>(4)?}),
             )
-        },
-    )?;
+        })?
+        .collect::<rusqlite::Result<_>>()?,
+    );
     v["resources"] = list(
         "SELECT r.id, r.name, r.kind FROM incident_resources ir JOIN resources r ON r.id = ir.resource_id
          WHERE ir.incident_id = ?1 ORDER BY r.name",
@@ -762,6 +771,29 @@ async fn list_resources(State(s): State<Shared>, _a: Auth) -> ApiResult<Json<J>>
     Ok(Json(resources_json(&s.db())?))
 }
 
+/// A resource bound to a server changes the impact shown before actions on that server: a group-limited user may
+/// bind, change or remove resources only on their own servers (their current server and the new one).
+fn guard_resource(
+    db: &Connection,
+    a: &Auth,
+    id: Option<i64>,
+    server: Option<i64>,
+) -> ApiResult<()> {
+    let cur: Option<i64> = match id {
+        Some(id) => db
+            .query_row("SELECT server_id FROM resources WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .ok_or_else(|| ApiError::not_found("resource"))?,
+        None => None,
+    };
+    for s in [cur, server].into_iter().flatten() {
+        a.see_server(db, s)?;
+    }
+    Ok(())
+}
+
 async fn create_resource(
     State(s): State<Shared>,
     a: Auth,
@@ -769,6 +801,7 @@ async fn create_resource(
 ) -> ApiResult<(StatusCode, Json<J>)> {
     a.require(Role::Operator)?;
     let db = s.db();
+    guard_resource(&db, &a, None, r.server_id)?;
     check_resource(&db, &r)?;
     let now = store::now();
     db.execute(
@@ -795,6 +828,7 @@ async fn update_resource(
 ) -> ApiResult<Json<J>> {
     a.require(Role::Operator)?;
     let db = s.db();
+    guard_resource(&db, &a, Some(id), r.server_id)?;
     check_resource(&db, &r)?;
     let n = db
         .execute(
@@ -822,6 +856,7 @@ async fn delete_resource(
 ) -> ApiResult<StatusCode> {
     a.require(Role::Operator)?;
     let db = s.db();
+    guard_resource(&db, &a, Some(id), None)?;
     let name: String = db
         .query_row("SELECT name FROM resources WHERE id = ?1", [id], |r| {
             r.get(0)
@@ -863,6 +898,8 @@ async fn add_dependency(
         .ok_or_else(|| ApiError::unprocessable(format!("no resource #{id}")))
     };
     let (from, to) = (name(r.resource_id)?, name(r.depends_on)?);
+    guard_resource(&db, &a, Some(r.resource_id), None)?;
+    guard_resource(&db, &a, Some(r.depends_on), None)?;
     if r.resource_id == r.depends_on || graph::creates_cycle(&db, r.resource_id, r.depends_on)? {
         return Err(ApiError::unprocessable(format!(
             "{from} → {to} would close a cycle; dependencies form a directed acyclic graph"
@@ -884,6 +921,9 @@ async fn remove_dependency(
 ) -> ApiResult<Json<J>> {
     a.require(Role::Operator)?;
     let db = s.db();
+    // Edges go with their resources (ON DELETE CASCADE), so both still exist.
+    guard_resource(&db, &a, Some(r.resource_id), None)?;
+    guard_resource(&db, &a, Some(r.depends_on), None)?;
     let n = db.execute(
         "DELETE FROM dependencies WHERE resource_id = ?1 AND depends_on = ?2",
         params![r.resource_id, r.depends_on],

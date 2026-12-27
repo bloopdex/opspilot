@@ -35,6 +35,9 @@ struct Global {
     /// Print JSON instead of tables.
     #[arg(long, global = true)]
     json: bool,
+    /// Trust only this CA certificate (PEM) for the control plane, e.g. a private CA (default: from `opspilot login`).
+    #[arg(long, env = "OPSPILOT_CA_FILE", global = true)]
+    ca_file: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -289,14 +292,18 @@ enum ExecutionsCmd {
 
 #[derive(Subcommand)]
 enum ChecksCmd {
+    /// Checks with their status and latency
     List,
     /// Add a check: --http URL or --tcp host:port.
     Add {
         name: String,
+        /// An http(s) URL that must answer 2xx/3xx
         #[arg(long, conflicts_with = "tcp", required_unless_present = "tcp")]
         http: Option<String>,
+        /// host:port that must accept a TCP connection
         #[arg(long)]
         tcp: Option<String>,
+        /// Seconds between runs (10–86400); the timeout is 10 s, or less for short intervals
         #[arg(long, default_value_t = 60)]
         interval: u32,
     },
@@ -375,15 +382,29 @@ impl Api {
             .ok_or_else(|| {
                 usage("no control plane URL: run `opspilot login --url …` or set OPSPILOT_URL")
             })?;
+        if !(base.starts_with("https://")
+            || (base.starts_with("http://") && opspilot_core::net::is_loopback_url(&base)))
+        {
+            return Err(usage(format!(
+                "{base}: use https:// (plain http:// only for a control plane on this machine)"
+            )));
+        }
         let token = g
             .token
             .clone()
             .or_else(|| cfg.get("token").and_then(Value::as_str).map(String::from));
+        let ca = g.ca_file.clone().or_else(|| {
+            cfg.get("ca_file")
+                .and_then(Value::as_str)
+                .map(PathBuf::from)
+        });
+        let tls = opspilot_core::net::tls_config(ca.as_deref()).map_err(usage)?;
         Ok(Api {
             base: base.trim_end_matches('/').to_string(),
             token,
             http: ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(30)))
+                .tls_config(tls)
                 .http_status_as_error(false)
                 .user_agent(format!("opspilot-cli/{}", opspilot_core::VERSION))
                 .build()
@@ -707,6 +728,10 @@ fn run(cli: Cli) -> R<()> {
             cfg.insert("url".into(), json!(api.base));
             cfg.insert("token".into(), json!(token));
             cfg.insert("token_id".into(), t["id"].clone());
+            if let Some(ca) = &g.ca_file {
+                let ca = std::path::absolute(ca).unwrap_or_else(|_| ca.clone());
+                cfg.insert("ca_file".into(), json!(ca));
+            }
             save_config(&cfg)?;
             println!(
                 "signed in as {username}; token stored in {} (expires {})",
@@ -1556,9 +1581,14 @@ fn run(cli: Cli) -> R<()> {
                     v["records"],
                     s(&v["anchor"])
                 );
-            } else if v["anchor_matches"] == false && v["broken_at"].is_null() {
+            } else if v["broken_at"].is_null() {
                 println!(
-                    "the anchor no longer matches: that record was removed or the chain was rebuilt"
+                    "{}",
+                    if v["anchor_status"] == "missing" {
+                        "the anchor's record is gone: records were removed from the end of the log"
+                    } else {
+                        "the anchor's record has another hash: the log was rewritten from there on"
+                    }
                 );
             } else {
                 println!("broken at record #{}: {}", v["broken_at"], s(&v["reason"]));
@@ -1691,6 +1721,38 @@ mod tests {
         assert!(parse_params("service.restart", &["unit=a;b".into()]).is_err());
         assert!(parse_params("service.restart", &["unit".into()]).is_err());
         assert!(parse_params("nope", &[]).is_err());
+    }
+
+    #[test]
+    fn credentials_go_over_plain_http_only_to_this_machine() {
+        let g = |url: &str| Global {
+            url: Some(url.into()),
+            token: Some("t".into()),
+            json: false,
+            ca_file: None,
+        };
+        for bad in ["http://ops.example.org", "http://10.0.0.5:8080", "ftp://x"] {
+            let e = Api::new(&g(bad)).err().unwrap_or_else(|| panic!("{bad}"));
+            assert_eq!(e.0, 2, "{bad}: {}", e.1);
+        }
+        for ok in [
+            "https://ops.example.org",
+            "http://127.0.0.1:8080",
+            "http://localhost",
+        ] {
+            assert!(Api::new(&g(ok)).is_ok(), "{ok}");
+        }
+        let missing = Global {
+            ca_file: Some("no-such-ca.pem".into()),
+            ..g("https://ops.example.org")
+        };
+        assert!(
+            Api::new(&missing)
+                .err()
+                .unwrap()
+                .1
+                .contains("no-such-ca.pem")
+        );
     }
 
     #[test]

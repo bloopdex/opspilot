@@ -50,24 +50,11 @@ pub fn http_agent(
     ca_file: Option<&std::path::Path>,
     timeout: Duration,
 ) -> Result<ureq::Agent, String> {
-    let mut tls = ureq::tls::TlsConfig::builder();
-    if let Some(ca) = ca_file {
-        let pem = std::fs::read(ca).map_err(|e| format!("cannot read {}: {e}", ca.display()))?;
-        let certs: Vec<_> = ureq::tls::parse_pem(&pem)
-            .filter_map(|i| match i {
-                Ok(ureq::tls::PemItem::Certificate(c)) => Some(c),
-                _ => None,
-            })
-            .collect();
-        if certs.is_empty() {
-            return Err(format!("{} holds no certificate", ca.display()));
-        }
-        tls = tls.root_certs(ureq::tls::RootCerts::new_with_certs(&certs));
-    }
+    let tls = opspilot_core::net::tls_config(ca_file)?;
     Ok(ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
-        .tls_config(tls.build())
+        .tls_config(tls)
         .user_agent(format!("opspilot-agent/{}", opspilot_core::VERSION))
         .build()
         .new_agent())

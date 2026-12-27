@@ -41,8 +41,13 @@ pub fn validate_name(what: &str, n: &str) -> ApiResult<()> {
     if ok {
         Ok(())
     } else {
+        let a = if what.starts_with(['a', 'e', 'i', 'o', 'u']) {
+            "an"
+        } else {
+            "a"
+        };
         Err(ApiError::bad_request(format!(
-            "a {what} name is 1–64 letters, digits, '.', '_' or '-', not starting with '-' or '.'"
+            "{a} {what} name is 1–64 letters, digits, '.', '_' or '-', not starting with '-' or '.'"
         )))
     }
 }

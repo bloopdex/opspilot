@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "OpsPilot API",
-    "version": "4.0.0",
+    "version": "4.1.0",
     "description": "The dashboard's and the CLI's JSON API (`/api/v1`) and the agents' signed protocol (`/agent/v1`). Conventions (errors, paging, confirmation, rate limits): docs/api.md. `x-opspilot-role` is the least role an operation needs; `policy` means the action classes' required roles decide (docs/security.md). This file is checked against the server's routes and request types by a test (`openapi_matches_the_routes`)."
   },
   "servers": [
@@ -680,7 +680,7 @@
         "tags": [
           "Checks"
         ],
-        "summary": "`{name, kind: http|tcp, target, expect_status?, body_contains?, interval_secs?, timeout_secs?, enabled?, server_id?, cert_warn_days?}`; `cert_warn_days` (3.0, https:// targets, 1–365; 0 on PATCH turns it off): down when the certificate expires within that many days. Checks show `cert_expires_at`",
+        "summary": "`{name, kind: http|tcp, target, expect_status?, body_contains?, interval_secs? (10–86400, default 60), timeout_secs? (1–60, under the interval; default 10, or interval − 1 when that is shorter), enabled?, server_id?, cert_warn_days?}`; `cert_warn_days` (3.0, https:// targets, 1–365; 0 on PATCH turns it off): down when the certificate expires within that many days. Checks show `cert_expires_at`",
         "x-opspilot-role": "viewer",
         "responses": {
           "200": {
@@ -707,7 +707,7 @@
         "tags": [
           "Checks"
         ],
-        "summary": "`{name, kind: http|tcp, target, expect_status?, body_contains?, interval_secs?, timeout_secs?, enabled?, server_id?, cert_warn_days?}`; `cert_warn_days` (3.0, https:// targets, 1–365; 0 on PATCH turns it off): down when the certificate expires within that many days. Checks show `cert_expires_at`",
+        "summary": "`{name, kind: http|tcp, target, expect_status?, body_contains?, interval_secs? (10–86400, default 60), timeout_secs? (1–60, under the interval; default 10, or interval − 1 when that is shorter), enabled?, server_id?, cert_warn_days?}`; `cert_warn_days` (3.0, https:// targets, 1–365; 0 on PATCH turns it off): down when the certificate expires within that many days. Checks show `cert_expires_at`",
         "x-opspilot-role": "operator",
         "requestBody": {
           "required": true,
@@ -3692,7 +3692,7 @@
         "tags": [
           "System"
         ],
-        "summary": "4.0: recomputes the audit hash chain: `{intact, records, last_id, head, anchor, anchor_matches, broken_at, reason}`. Note `anchor` elsewhere and pass it later: a removal at the end, or a chain rebuilt after an edit, only shows there. One verification at a time (409)",
+        "summary": "4.0: recomputes the audit hash chain: `{intact, records, last_id, head, anchor, anchor_matches, anchor_status, broken_at, reason, verified_at}`. Note `anchor` elsewhere and pass it later: a removal at the end, or a chain rebuilt after an edit, only shows there. `anchor_status` (4.1): `matches`, `differs` (the record has another hash), `missing` (no such record any more) or null. One verification at a time (409). Each verification is recorded as `audit_verify` (4.1)",
         "x-opspilot-role": "admin",
         "parameters": [
           {

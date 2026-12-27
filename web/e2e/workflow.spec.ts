@@ -245,6 +245,19 @@ test("an administrator enrolls a server and operates it from the dashboard", asy
   await axe(page, "executions");
   await page.goto("/audit");
   await expect(page.getByText("emergency_stop_on")).toBeVisible();
+  await expect(page.getByText("Not verified from the dashboard or API yet.")).toBeVisible();
+  // Audit verification (4.1): the real chain, then against the anchor it printed, then a malformed anchor.
+  await page.getByRole("button", { name: "Verify now" }).click();
+  await expect(page.getByText(/^Intact: [\d,]+ records verified$/)).toBeVisible();
+  const anchor = (await page.locator("p", { hasText: "Current anchor:" }).locator("code").textContent())!;
+  expect(anchor).toMatch(/^\d+:[0-9a-f]{64}$/);
+  await expect(page.getByText(/Last verification: .* by admin, intact/)).toBeVisible();
+  await axe(page, "audit verified");
+  await page.getByLabel("Anchor (optional)").fill(anchor);
+  await page.getByRole("button", { name: "Verify again" }).click();
+  await expect(page.getByText(`, and the anchor matches record #${anchor.split(":")[0]}`, { exact: false })).toBeVisible();
+  await page.getByLabel("Anchor (optional)").fill("1:abc");
+  await expect(page.getByRole("button", { name: "Verify again" })).toBeDisabled();
   await axe(page, "audit");
   await page.goto("/users");
   await axe(page, "users");

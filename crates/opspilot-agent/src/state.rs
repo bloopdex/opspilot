@@ -42,6 +42,12 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 impl StateDir {
     pub fn open(root: &Path) -> std::io::Result<StateDir> {
         std::fs::create_dir_all(root.join("spool"))?;
+        // A warning, not a refusal: an account that does not own the directory cannot change it (its owner did).
+        if let Err(e) = opspilot_core::restrict_dir(root) {
+            eprintln!(
+                "opspilot-agent: warning: {e}; the agent key in it may be readable by other local users"
+            );
+        }
         Ok(StateDir {
             root: root.to_path_buf(),
         })

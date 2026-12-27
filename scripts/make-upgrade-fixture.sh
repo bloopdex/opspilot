@@ -6,7 +6,7 @@
 # scripts/scrub-fixture.mjs, which replaces this machine's details with neutral values.
 #   scripts/make-upgrade-fixture.sh 1.0.0
 set -euo pipefail
-v="$1"
+v="${1:?usage: scripts/make-upgrade-fixture.sh <released version, e.g. 3.0.0>}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"
 trap 'kill $(jobs -p) 2>/dev/null || true; wait 2>/dev/null; sleep 1; rm -rf "$work"' EXIT
@@ -35,7 +35,8 @@ printf '[execution]\nallow = ["observe"]\n' > "$work/agent.toml"
 "$b/opspilot-agent$ext" run --policy "$work/agent.toml" --state-dir "$work/agent" 2> "$work/agent.log" &
 export OPSPILOT_CONFIG="$work/cli.json"
 echo "fixture password 1" | "$b/opspilot$ext" --url "$url" login --username admin --password-stdin
-for _ in $(seq 60); do "$b/opspilot$ext" servers list | grep -q online && break; sleep 0.5; done
+# Not `cli | grep -q`: under pipefail, grep exiting early can fail the pipeline (SIGPIPE).
+for _ in $(seq 60); do grep -q online <<<"$("$b/opspilot$ext" servers list)" && break; sleep 0.5; done
 "$b/opspilot$ext" exec web-1 system.info > /dev/null
 out="$root/crates/opspilot-server/tests/fixtures/state-$v.db"
 mkdir -p "$(dirname "$out")"; rm -f "$out"

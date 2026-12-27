@@ -680,6 +680,21 @@ pub struct AuditCheck {
     pub problem: Option<(i64, String)>,
     /// With an anchor (a record id and its hash, noted earlier): whether that record is still there with that hash.
     pub anchor_ok: Option<bool>,
+    /// With an anchor: whether its record is still in the log at all (gone: records were removed from the end).
+    pub anchor_seen: bool,
+}
+
+impl AuditCheck {
+    /// "matches", "differs" (the record is there with another hash: the log was rewritten from there on) or
+    /// "missing" (no record with that id); None without an anchor.
+    pub fn anchor_status(&self) -> Option<&'static str> {
+        match (self.anchor_ok, self.anchor_seen) {
+            (None, _) => None,
+            (Some(_), false) => Some("missing"),
+            (Some(true), true) => Some("matches"),
+            (Some(false), true) => Some("differs"),
+        }
+    }
 }
 
 /// `<id>:<hash>` as printed at start and by `verify-audit`.
@@ -707,6 +722,7 @@ pub fn verify_audit_from(
     let mut problem = None;
     let (mut records, mut last_id) = (0, 0);
     let mut anchor_ok = anchor.map(|_| false);
+    let mut anchor_seen = false;
     for r in st.query_map([], audit_row)? {
         let r = r?;
         records += 1;
@@ -715,6 +731,7 @@ pub fn verify_audit_from(
             && r.0 == *id
         {
             anchor_ok = Some(r.8.as_deref() == Some(h.as_str()));
+            anchor_seen = true;
         }
         let want = row_hash(&prev, &r);
         if problem.is_none() {
@@ -737,6 +754,7 @@ pub fn verify_audit_from(
         head: prev,
         problem,
         anchor_ok,
+        anchor_seen,
     })
 }
 

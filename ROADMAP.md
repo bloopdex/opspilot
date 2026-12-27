@@ -71,6 +71,17 @@ upgrade path from 1.0.
 - [x] Upgrade tests from 1.0, 2.0 and 3.0 databases to 4.0 (written by the released binaries).
 - [x] A security review of every release-blocking finding, recorded in docs.
 
+## 4.1: Production readiness (maintenance)
+
+A minor release after 4.0, with no new scope: what running 4.0 in production needs. No database or protocol change.
+
+- [x] Audit verification in the dashboard (verify, verify against an anchor, the first broken record, last verified).
+- [x] A control-plane installer; the Linux install, upgrade, rollback, revocation, replacement and uninstall paths
+  tested under real systemd in CI; release archives smoke-tested before publishing.
+- [x] macOS (arm64) in CI; ShellCheck on every script.
+- [x] A new security review of 4.0.0, its findings fixed with regression tests.
+- [x] Audit, backup and restore timings; Linux and macOS baselines from hosted runners.
+
 ## Not planned
 
 Configuration management (use Ansible or Salt), log aggregation (use Loki or Elastic), metrics at Prometheus scale,

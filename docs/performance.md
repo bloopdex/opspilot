@@ -54,9 +54,31 @@ accepted, 0 errors. Requirement: p95 API latency < 100 ms. **Met** (12.8 ms).
 
 Setting up the 200 servers, enrollment tokens and enrollments took 2.6 s.
 
+## Audit verification, backup and restore (4.1)
+
+`audit_backup_restore_durations`: the real server; 20,000 audited changes (group updates from 8 writers), then each
+operation once. Command timings include starting the `opspilot-server` process. `AUDIT_RECORDS` changes the size.
+Same machine as above, 4.1 working tree, 2026-12-27.
+
+| Operation | ms |
+|---|---|
+| `GET /audit/verify` (server running) | 50 |
+| `opspilot-server verify-audit` (offline) | 41 |
+| `backup` (server running) | 82 |
+| `restore` into an empty directory (checks sums, integrity, schema and the chain first) | 80 |
+| `verify-audit` of the restored copy | 41 |
+
+20,002 audit records, database 2.6 MiB. Verification reads the log in pages, so its time grows with the number of
+records; at these sizes it is well under a second.
+
+## Linux and macOS (hosted runners)
+
+The `bench` workflow (`.github/workflows/bench.yml`, run by hand) runs the same three tests on GitHub's
+ubuntu-24.04 and macos-15 runners. These are shared virtual machines: compare a run only with runs on the same runner
+image, not with the Windows figures above.
+
 ## What these numbers do not cover
 
-- Linux and macOS: measured on Windows only.
 - A database grown over months: the run starts empty. Metric retention (48 h raw, 30 days rolled up) bounds the
   largest tables; the audit log is not trimmed.
 - More than one operator, procedures with many steps, alert rules firing, or notification delivery during the load.

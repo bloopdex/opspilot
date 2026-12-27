@@ -248,8 +248,13 @@ struct VerifyQ {
     anchor: Option<String>,
 }
 
-/// One verification at a time: each reads the whole log.
-static VERIFYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Clears the verification flag even when the request is dropped mid-way (client gone).
+struct Verifying<'a>(&'a std::sync::atomic::AtomicBool);
+impl Drop for Verifying<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
 
 /// FR-61: recomputes the audit chain on its own read-only connection, so the API is not held meanwhile.
 async fn verify_audit(State(s): State<Shared>, a: Auth, Q(q): Q<VerifyQ>) -> ApiResult<Json<J>> {
@@ -262,9 +267,10 @@ async fn verify_audit(State(s): State<Shared>, a: Auth, Q(q): Q<VerifyQ>) -> Api
         ),
         None => None,
     };
-    if VERIFYING.swap(true, Ordering::AcqRel) {
+    if s.verifying.swap(true, Ordering::AcqRel) {
         return Err(ApiError::conflict("a verification is already running"));
     }
+    let busy = Verifying(&s.verifying);
     let path = s.settings.data_dir.join("state.db");
     let r = super::blocking(move || {
         let c = rusqlite::Connection::open_with_flags(
@@ -275,12 +281,33 @@ async fn verify_audit(State(s): State<Shared>, a: Auth, Q(q): Q<VerifyQ>) -> Api
         Ok(store::verify_audit_from(&c, anchor.as_ref())?)
     })
     .await;
-    VERIFYING.store(false, Ordering::Release);
+    drop(busy);
     let r = r?;
+    let intact = r.problem.is_none() && r.anchor_ok != Some(false);
+    let anchor = format!("{}:{}", r.last_id, r.head);
+    // Recorded after the check, so the anchor returned is the log as it was verified.
+    audit(
+        &s.db(),
+        Audit {
+            actor: Some(&a.username),
+            action: "audit_verify",
+            target: None,
+            outcome: if intact { "ok" } else { "broken" },
+            ip: Some(&a.ip),
+            detail: Some(match (&r.problem, r.anchor_status()) {
+                (Some((id, why)), _) => format!("broken at record {id}: {why}"),
+                (None, Some(st @ ("missing" | "differs"))) => {
+                    format!("anchor {st}; {} record(s)", r.records)
+                }
+                _ => format!("{} record(s); anchor {anchor}", r.records),
+            }),
+        },
+    );
     Ok(Json(json!({
-        "intact": r.problem.is_none() && r.anchor_ok != Some(false), "records": r.records, "last_id": r.last_id,
-        "head": r.head, "anchor": format!("{}:{}", r.last_id, r.head), "anchor_matches": r.anchor_ok,
+        "intact": intact, "records": r.records, "last_id": r.last_id,
+        "head": r.head, "anchor": anchor, "anchor_matches": r.anchor_ok, "anchor_status": r.anchor_status(),
         "broken_at": r.problem.as_ref().map(|p| p.0), "reason": r.problem.map(|p| p.1),
+        "verified_at": store::iso(store::now()),
     })))
 }
 

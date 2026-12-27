@@ -406,11 +406,13 @@ async fn change_password(
         "UPDATE users SET password_hash = ?1, must_change_password = 0, password_changed_at = ?2 WHERE id = ?3",
         params![new_hash, store::now(), a.user_id],
     )?;
-    // Every other session of this user ends.
+    // Every other session of this user ends, and their API tokens stop working: a token taken with the old
+    // password must not outlive it.
     db.execute(
         "DELETE FROM sessions WHERE user_id = ?1 AND token_hash <> ?2",
         params![a.user_id, a.token_hash],
     )?;
+    db.execute("DELETE FROM api_tokens WHERE user_id = ?1", [a.user_id])?;
     audit(
         &db,
         Audit {
@@ -419,7 +421,7 @@ async fn change_password(
             target: None,
             outcome: "ok",
             ip: Some(&a.ip),
-            detail: Some("other sessions ended".into()),
+            detail: Some("other sessions and API tokens ended".into()),
         },
     );
     Ok(StatusCode::NO_CONTENT)
@@ -651,6 +653,7 @@ async fn reset_password(
         params![hash, store::now(), id],
     )?;
     db.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
+    db.execute("DELETE FROM api_tokens WHERE user_id = ?1", [id])?;
     audit(
         &db,
         Audit {
@@ -659,7 +662,7 @@ async fn reset_password(
             target: Some(format!("user {name}")),
             outcome: "ok",
             ip: Some(&a.ip),
-            detail: Some("must change at next sign-in; sessions ended".into()),
+            detail: Some("must change at next sign-in; sessions and API tokens ended".into()),
         },
     );
     Ok(StatusCode::NO_CONTENT)
@@ -683,12 +686,18 @@ pub fn local_reset(
         )
         .map_err(|e| e.to_string())?;
     let what = if n == 1 {
-        db.execute(
-            "DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE username = ?1)",
-            [username],
+        for t in ["sessions", "api_tokens"] {
+            db.execute(
+                &format!(
+                    "DELETE FROM {t} WHERE user_id = (SELECT id FROM users WHERE username = ?1)"
+                ),
+                [username],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        format!(
+            "password of {username} reset, account unlocked and enabled, its sessions and API tokens ended"
         )
-        .map_err(|e| e.to_string())?;
-        format!("password of {username} reset, account unlocked and enabled, its sessions ended")
     } else if create_admin {
         db.execute(
             "INSERT INTO users (username, password_hash, role, created_at, password_changed_at) VALUES (?1, ?2, 'admin', ?3, ?3)",

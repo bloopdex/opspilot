@@ -113,14 +113,20 @@ fn main() -> ExitCode {
                 Ok(a) => {
                     println!("{} record(s); anchor {}:{}", a.records, a.last_id, a.head);
                     let mut code = ExitCode::SUCCESS;
-                    if let Some((id, why)) = a.problem {
+                    if let Some((id, why)) = &a.problem {
                         eprintln!("opspilot-server: broken at record {id}: {why}");
                         code = ExitCode::from(1);
                     }
+                    match a.anchor_status() {
+                        Some("missing") => eprintln!(
+                            "opspilot-server: the anchor's record is gone: records were removed from the end of the log"
+                        ),
+                        Some("differs") => eprintln!(
+                            "opspilot-server: the anchor's record has another hash: the log was rewritten from there on"
+                        ),
+                        _ => {}
+                    }
                     if a.anchor_ok == Some(false) {
-                        eprintln!(
-                            "opspilot-server: the anchor no longer matches: that record was removed or the chain was rebuilt"
-                        );
                         code = ExitCode::from(1);
                     }
                     code
@@ -219,6 +225,12 @@ fn serve(settings: config::Settings) -> ExitCode {
             "cannot create {}: {e}",
             settings.data_dir.display()
         ));
+    }
+    // A warning, not a refusal: an existing directory may belong to someone else by design (then its owner set it).
+    if let Err(e) = opspilot_core::restrict_dir(&settings.data_dir) {
+        eprintln!(
+            "opspilot-server: warning: {e}; the keys and state.db in it may be readable by other local users"
+        );
     }
     let _lock = match backup::lock(&settings.data_dir) {
         Ok(l) => l,

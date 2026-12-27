@@ -106,6 +106,40 @@ in the security review sections below.
 - A missing `secrets.key` is replaced at start; the server then warns on every start that channel URLs cannot be
   read, until the key is restored or the URLs are entered again.
 
+- An automation keeps running after the admin who created it is demoted or disabled: automations are admin-owned
+  records, not acting on their creator's rights. Review automations when an admin leaves.
+- An operator can change a check that a procedure's `wait_for_check` step waits for (only checks behind an
+  automation's alert rule are admin-only, 4.1), which can make a wait end early. Procedure runs by people still need
+  the step's own authorizations.
+- A state directory that the running account does not own cannot be made private (a warning at start, 4.1); its
+  owner set its permissions.
+- Checks and notifications connect directly (no proxy, 4.1); where outbound traffic must pass a proxy, they fail
+  rather than bypass the address guard.
+
+## Security review (4.1)
+
+An independent review (2026-12-27) of the whole repository after the 4.0.0 release, read against the code and with
+two findings reproduced as failing tests, found no way around the two authorizations, the signatures, the replay
+protection, the ledger or the agent policy. It confirmed these issues, all fixed before 4.1.0 with regression tests
+(`post_4_0_review_findings_stay_fixed`, `credentials_go_over_plain_http_only_to_this_machine`,
+`checks_ignore_proxy_variables`, `a_restricted_directory_is_private_and_still_usable`, and the Linux installation test,
+which checks that the agent user cannot read the control plane's key):
+
+| # | Severity | Issue | Fix |
+|---|---|---|---|
+| 1 | High | The control plane and the agent ran as the same Unix user (`opspilot`): an agent on the control plane's host, and every command it runs, could read `signing.key` and sign jobs for the whole fleet (and read the setup token in the journal) | The control plane runs as `opspilot-server`; `install-server.sh` creates it; systemd re-owns the data directory |
+| 2 | High | An operator could retarget, disable or delete the check an admin's automation watches (deleting it deletes the rule and the automation), which the 2.0 fix guarded only at the rule | Changing or deleting such a check needs the admin role |
+| 3 | Low-medium | Incident timelines showed group-limited users execution and alert events on servers outside their groups | Those events are filtered by the user's groups |
+| 4 | Low-medium | On Windows, `agent.key` in `%ProgramData%` was readable by every local user | The agent, the control plane and backups give their directories an owner-only ACL (0700 on Unix) |
+| 5 | Low | A group-limited operator could create, change and delete resources and dependency edges on servers outside their groups, changing the impact other users see | Both the current and the new server must be within the user's groups |
+| 6 | Low | API tokens survived a password change or reset | Both end the user's API tokens |
+| 7 | Low | The CLI sent passwords and tokens over `http://` to any host | Plain `http://` only to this machine |
+| 8 | Low (plausible) | With `HTTPS_PROXY` set, checks went through the proxy, which resolved the host: the metadata guard never saw the address | Checks and notifications ignore proxy variables |
+| 9 | Low (plausible) | `state.db` was created with the default umask when the server ran outside systemd | The data directory is made 0700 at start |
+
+Also from this cycle: `install-agent.sh` refused nothing it put into sudoers lines (`'nginx.service, /bin/sh'` would have
+become a root shell for whoever pasted the printed lines): service names must now be plain unit names.
+
 ## Security review (4.0)
 
 An independent review (2026-12-27) of the 4.0 code (audit hash chain, backup and restore, the verification endpoint)

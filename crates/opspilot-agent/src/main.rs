@@ -119,16 +119,7 @@ fn main() -> ExitCode {
 }
 
 /// Whether the URL's host (parsed, not searched for) is this machine.
-fn is_loopback_url(url: &str) -> bool {
-    url.parse::<ureq::http::Uri>().is_ok_and(|u| {
-        u.host().is_some_and(|h| {
-            h.eq_ignore_ascii_case("localhost")
-                || h.trim_matches(['[', ']'])
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        })
-    })
-}
+use opspilot_core::net::is_loopback_url;
 
 fn enroll(
     url: &str,
@@ -177,8 +168,13 @@ fn enroll(
     };
     dir.save_identity(&id, &pkcs8)
         .map_err(|e| format!("cannot save the identity: {e}"))?;
+    let start = if cfg!(target_os = "linux") {
+        "start the service: sudo systemctl enable --now opspilot-agent"
+    } else {
+        "start it: opspilot-agent run (docs/installation.md)"
+    };
     println!(
-        "enrolled as server {:?} (agent {}); start the service: systemctl enable --now opspilot-agent",
+        "enrolled as server {:?} (agent {}); {start}",
         res.server_name, res.agent_id
     );
     Ok(())
@@ -628,24 +624,6 @@ mod tests {
             &format!("job_{}", "AB".repeat(16)),
         ] {
             assert!(valid_job_id(bad).is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn plain_http_only_for_this_machine() {
-        for ok in [
-            "http://127.0.0.1:8080",
-            "http://localhost",
-            "http://[::1]:9/x",
-        ] {
-            assert!(is_loopback_url(ok), "{ok}");
-        }
-        for bad in [
-            "http://evil.example/?x=://localhost",
-            "http://127.0.0.1.evil.example",
-            "http://10.0.0.1",
-        ] {
-            assert!(!is_loopback_url(bad), "{bad}");
         }
     }
 }

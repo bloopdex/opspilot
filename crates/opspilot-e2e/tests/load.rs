@@ -5,7 +5,8 @@
 //! cargo test --release -p opspilot-e2e --test load -- --ignored --nocapture --test-threads 1
 //! ```
 //!
-//! `LOAD_SECS` (default 180) and `FOOTPRINT_SECS` (default 120) set how long each measures. Results and the machine
+//! `LOAD_SECS` (default 180) and `FOOTPRINT_SECS` (default 120) set how long each measures; `AUDIT_RECORDS` (default
+//! 20000) how many audit records the backup and verification timings run over. Results and the machine
 //! they came from are recorded in docs/performance.md.
 
 mod common;
@@ -527,4 +528,101 @@ fn agent_idle_footprint() {
         "NFR-3 memory: {max:.1} MiB"
     );
     assert!(cpu < 1.0, "NFR-3 CPU: {cpu:.2} %");
+}
+
+/// Durations of the admin operations that read the whole database: audit verification (API and offline), backup,
+/// restore and verification of the restored copy, after `AUDIT_RECORDS` (default 20000) audited changes.
+#[test]
+#[ignore = "benchmark; run by hand (see the file's header)"]
+fn audit_backup_restore_durations() {
+    let records = secs("AUDIT_RECORDS", 20_000) as usize;
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("cp");
+    let port = free_port();
+    let base = format!("http://127.0.0.1:{port}");
+    let srv = Proc::spawn(Command::new(bin("opspilot-server")).args([
+        "serve",
+        "--bind",
+        &format!("127.0.0.1:{port}"),
+        "--data-dir",
+        data.to_str().unwrap(),
+        "--behind-proxy",
+        "--public-url",
+        &format!("https://127.0.0.1:{port}"),
+    ]));
+    let op = admin(&srv, &base, "10.0.0.1");
+    // Behind a (simulated) proxy, so the writers below spread over addresses and stay under the per-client limit.
+    let patch = |path: &str, ip: &str, body: Value| {
+        let req = ureq::http::Request::builder()
+            .method("PATCH")
+            .uri(format!("{base}/api/v1{path}"))
+            .header("content-type", "application/json")
+            .header("cookie", &op.cookie)
+            .header("x-csrf-token", &op.csrf)
+            .header("x-forwarded-for", ip)
+            .body(body.to_string())
+            .unwrap();
+        op.agent.run(req).unwrap().status().as_u16()
+    };
+    let (code, g) = op.call("POST", "/groups", json!({"name": "bench"}));
+    assert_eq!(code, 201, "{g}");
+    let path = format!("/groups/{}", g["id"]);
+    // Each group update is one audit record; 8 writers fill the log faster than one.
+    let t = Instant::now();
+    std::thread::scope(|sc| {
+        for w in 0..8 {
+            let (patch, path) = (&patch, &path);
+            sc.spawn(move || {
+                for i in (w..records).step_by(8) {
+                    let ip = format!("10.1.{w}.{}", i / 8 % 200 + 1);
+                    let code = patch(path, &ip, json!({"description": format!("rev {i}")}));
+                    assert_eq!(code, 204);
+                }
+            });
+        }
+    });
+    let fill = t.elapsed();
+    let timed = |args: &[&str]| {
+        let t = Instant::now();
+        let o = Command::new(bin("opspilot-server"))
+            .args(args)
+            .output()
+            .unwrap();
+        let out =
+            String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success(), "{args:?}: {out}");
+        (t.elapsed(), out)
+    };
+    let t = Instant::now();
+    let (code, v) = op.call("GET", "/audit/verify", Value::Null);
+    let api = t.elapsed();
+    assert!(code == 200 && v["intact"] == true, "{v}");
+    let total = v["records"].as_u64().unwrap();
+    assert!(total as usize >= records, "{v}");
+    let d = data.to_str().unwrap();
+    let (offline, _) = timed(&["verify-audit", "--data-dir", d]);
+    let bk = tmp.path().join("backup");
+    let (backup, _) = timed(&["backup", "--data-dir", d, "--out", bk.to_str().unwrap()]);
+    let db_mib = std::fs::metadata(bk.join("state.db")).unwrap().len() as f64 / (1024.0 * 1024.0);
+    let restored = tmp.path().join("restored");
+    let r = restored.to_str().unwrap();
+    let (restore, _) = timed(&["restore", "--data-dir", r, "--from", bk.to_str().unwrap()]);
+    let (verify_restored, out) = timed(&["verify-audit", "--data-dir", r]);
+    assert!(out.contains("record(s)"), "{out}");
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    eprintln!(
+        "\nmachine: {}\n{total} audit records, database {db_mib:.1} MiB (filled in {:.1} s)\n",
+        machine(),
+        fill.as_secs_f64()
+    );
+    eprintln!("| Operation | ms |\n|---|---|");
+    for (name, d) in [
+        ("GET /audit/verify (server running)", api),
+        ("verify-audit (offline command)", offline),
+        ("backup (server running)", backup),
+        ("restore into an empty directory", restore),
+        ("verify-audit of the restored copy", verify_restored),
+    ] {
+        eprintln!("| {name} | {:.0} |", ms(d));
+    }
 }

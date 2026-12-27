@@ -1,7 +1,12 @@
 # CLI (`opspilot`)
 
 The CLI talks to the control plane's [HTTP API](api.md) with an API token. Every command accepts `--json` (machine
-output), `--url` and `--token` (or `OPSPILOT_URL` / `OPSPILOT_TOKEN`).
+output), `--url` and `--token` (or `OPSPILOT_URL` / `OPSPILOT_TOKEN`), and `--ca-file` (`OPSPILOT_CA_FILE`, 4.1):
+a PEM file with the CA to trust instead of the built-in web roots, for a control plane with a private CA. `login`
+stores the URL and the CA file's path.
+
+The URL must be `https://`, or `http://` to this machine only (`127.0.0.1`, `[::1]`, `localhost`): the CLI sends
+passwords and tokens (4.1; exit 2 otherwise).
 
 ## Signing in
 
@@ -43,7 +48,7 @@ stores the URL and token in the config file ([configuration.md](configuration.md
 | `opspilot incidents open <title> [--severity …] [--summary …] \| note <id> <text> \| ack \| resolve \| reopen <id>` | Work an incident |
 | `opspilot alerts [--all]` | Firing alerts, or the history |
 | `opspilot maintenance list` | Current, scheduled and recently ended maintenance windows (3.0) |
-| `opspilot audit-verify [--anchor <id>:<hash>]` | Check the audit log's hash chain (admin, 4.0) and print its anchor; with `--anchor` (noted earlier), also check that record is still there unchanged. Exit 1 if the chain is broken or the anchor no longer matches |
+| `opspilot audit-verify [--anchor <id>:<hash>]` | Check the audit log's hash chain (admin, 4.0) and print its anchor; with `--anchor` (noted earlier), also check that record is still there unchanged, and say whether it is gone (records removed from the end) or has another hash (the log was rewritten). Exit 1 if the chain is broken or the anchor no longer matches |
 | `opspilot maintenance start <name> [--server <server>] [--minutes N] [--block-automation] [--reason …]` | Start a window now on one server, or on everything (operator on their servers; a fleet-wide window and `--block-automation` need an administrator, whose windows block automations by default; 3.0) |
 | `opspilot maintenance end <id>` | End a window now (operator, 3.0) |
 | `opspilot report [--days 1–30]` | Availability, executions, runs and incident response times (3.0); `--json` for the full report |

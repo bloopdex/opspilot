@@ -49,6 +49,8 @@ pub struct AppState {
     pub dispatch: crate::engine::Dispatch,
     /// Agent request nonces seen within the clock-skew window: (agent id, nonce) → time.
     pub nonces: Mutex<HashMap<(String, String), i64>>,
+    /// One audit verification at a time per server: each reads the whole log.
+    pub verifying: std::sync::atomic::AtomicBool,
 }
 
 pub type Shared = Arc<AppState>;
@@ -76,6 +78,7 @@ impl AppState {
             limits: Mutex::new(HashMap::new()),
             dispatch: crate::engine::Dispatch::default(),
             nonces: Mutex::new(HashMap::new()),
+            verifying: Default::default(),
         })
     }
 
