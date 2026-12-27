@@ -6,12 +6,13 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 | Field | Value |
 |---|---|
 | Target version | 4.0.0 |
-| Current version | 2.0.0 (prepared; see Latest release for what GitHub confirms) |
-| Lifecycle stage (SoT §15) | EVOLUTION (2.0 release, then 3.0) |
-| Current phase | 2.0 release (Phases 4–6 slice); then 3.0 |
+| Current version | 2.0.0 (released); 3.0 in progress |
+| Lifecycle stage (SoT §15) | EVOLUTION (toward 3.0) |
+| Current phase | 3.0: notifications, maintenance windows, correlation, group scopes, key rotation, certificate expiry, reports |
 | Branch | `main` |
 | Repository | https://github.com/bloopdex/opspilot (public) |
-| Latest release | v1.0.0, 2026-12-27: tag on `2cb16b3`, release run 52091648948, https://github.com/bloopdex/opspilot/releases/tag/v1.0.0 (3 archives + SHA256SUMS; Linux archive checked against it), image `ghcr.io/bloopdex/opspilot:1.0.0` (`sha256:806a47f6…`, pulled anonymously) |
+| Latest release | v2.0.0, 2026-12-27T11:18:56Z: tag on `b0c904e`, release run 52099570937 (CI gate, 3 archives, checksums, image all succeeded), https://github.com/bloopdex/opspilot/releases/tag/v2.0.0 (Linux archive checked against SHA256SUMS), image `ghcr.io/bloopdex/opspilot:2.0.0` (`sha256:293d321f…`, manifest fetched anonymously: 200) |
+| Previous release | v1.0.0, 2026-12-27: tag on `2cb16b3`, release run 52091648948, https://github.com/bloopdex/opspilot/releases/tag/v1.0.0 (3 archives + SHA256SUMS; Linux archive checked against it), image `ghcr.io/bloopdex/opspilot:1.0.0` (`sha256:806a47f6…`, pulled anonymously) |
 | Last updated | 2026-12-27 |
 
 ## Phases
@@ -37,8 +38,8 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 - [x] M4 Dashboard with browser e2e and axe (`038f59a`)
 - [x] M5 Packaging, CI, docs (`86aabf9`); repository created; CI green on GitHub (run 52090619444: lint, test ubuntu-24.04 and windows-2025, supply-chain, web, docker)
 - [x] M6 v1.0.0 released (tag, archives, checksums, image) and confirmed by GitHub
-- [x] M7a 2.0 server and CLI (`8e3d328`), dashboard (`eeed4ea`), review fixes and docs (next commit)
-- [ ] M7 v2.0.0 released and confirmed by GitHub · M8 v3.0.0 · M9 v4.0.0
+- [x] M7 v2.0.0: server and CLI (`8e3d328`), dashboard (`eeed4ea`), review fixes and docs (`2587a8c`), FR-40/42 deviations recorded (`b0c904e`); CI run 52099044471 green on ubuntu-24.04 and windows-2025 (agent 12/11, cli 2, core 15, e2e 1, server 30, Playwright 1); released and confirmed by GitHub
+- [ ] M8 v3.0.0 · M9 v4.0.0
 
 ## Verified test results (local, Windows 11, Rust 1.99.1, Node 26, 2026-12-27)
 
@@ -113,5 +114,6 @@ server renames redirecting steps, alert pass under the database lock.
 
 ## Next action
 
-Commit and push 2.0, wait for CI, tag v2.0.0, confirm the release on GitHub. Then update Logseq (Phases 4–6) and the
-SoT proposal, and start 3.0 (ROADMAP.md § 3.0).
+3.0 (ROADMAP.md § 3.0), in progress locally (not committed yet): schema 3, notification channels with sealed URLs,
+maintenance windows, correlation through the dependency graph, wait-for-check steps, daily schedules and cooldown,
+group scopes (partly applied). Then key rotation, certificate expiry, reports, dashboard, CLI, docs, review, release.
