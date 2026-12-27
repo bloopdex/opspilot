@@ -12,6 +12,7 @@
 | `/readyz` returns 503 | The database cannot be opened or queried. Check disk space and permissions on the data directory. |
 | `warning: cannot make … private` at start (4.1) | The account running the server does not own its data directory, so it cannot restrict it. Make the service user the owner (systemd's `StateDirectory=` does), or restrict it yourself: `chmod 700` on Unix, an ACL for SYSTEM, Administrators and the service account only on Windows. |
 | Fails to start after the 4.1 upgrade: `Permission denied` on a TLS key | The service user is now `opspilot-server`. Give it read access to the key (`chown root:opspilot-server key.pem; chmod 640 key.pem`). |
+| `backup`: `cannot read …/state.db: Permission denied` | Run it as the user that owns the data directory: `opspilot` before the restart that completes a 4.0 → 4.1 upgrade, `opspilot-server` after it. |
 | `backup`: `Permission denied` after the 4.1 upgrade | The backup directory belongs to the old user: `sudo chown -R opspilot-server: /var/backups/opspilot`. |
 | `install-server.sh: first installation: pass --public-url https://…` | No `/etc/opspilot/server.env` yet: name the URL users open at the HTTPS proxy. |
 | `install-server.sh: systemd is not running on this host` | Use the container ([installation.md](installation.md)) or start the binary yourself. |

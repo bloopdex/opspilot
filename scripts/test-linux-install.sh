@@ -141,9 +141,13 @@ env_sum=$(sudo sha256sum /etc/opspilot/server.env)
 sudo sh "$new/packaging/install-server.sh" | tee "$work/upgrade.txt"
 grep -q "still uses the previous version" "$work/upgrade.txt"
 expect "server.env kept" "$(sudo sha256sum /etc/opspilot/server.env)" "$env_sum"
-sudo install -d -o opspilot-server -g opspilot-server -m 0700 /var/backups/opspilot
-sudo -u opspilot-server opspilot-server backup --data-dir /var/lib/opspilot-server --out /var/backups/opspilot/pre-upgrade
+# The commands the installer printed: the data directory still belongs to 4.0.0's user until the restart.
+grep -q "sudo -u opspilot opspilot-server backup" "$work/upgrade.txt"
+grep -q "sudo chown -R opspilot-server: /var/backups/opspilot" "$work/upgrade.txt"
+sudo install -d -o opspilot -g opspilot -m 0700 /var/backups/opspilot
+sudo -u opspilot opspilot-server backup --data-dir /var/lib/opspilot-server --out /var/backups/opspilot/pre-upgrade
 sudo systemctl restart opspilot-server
+sudo chown -R opspilot-server: /var/backups/opspilot
 wait_for "the upgraded control plane" ready
 new_version=$("$new/opspilot-server" --version | awk '{print $2}')
 expect "server version" "$(api GET /system/info | jq -r .version)" "$new_version"

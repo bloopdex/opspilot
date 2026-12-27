@@ -140,8 +140,16 @@ fn fresh_dir(dir: &Path, prefix: &str) -> Result<PathBuf, String> {
 /// does not stop it (a copy is most needed then): the manifest records where it breaks.
 pub fn backup(data_dir: &Path, out: &Path) -> Result<String, String> {
     let src = data_dir.join(DB);
-    if !src.exists() {
-        return Err(format!("no {} in {}", DB, data_dir.display()));
+    // exists() is false on "permission denied" too, which would send the operator looking for a missing file.
+    match src.try_exists() {
+        Ok(true) => {}
+        Ok(false) => return Err(format!("no {} in {}", DB, data_dir.display())),
+        Err(e) => {
+            return Err(format!(
+                "cannot read {}: {e} (run as the user that owns the data directory)",
+                src.display()
+            ));
+        }
     }
     if out.read_dir().is_ok_and(|mut d| d.next().is_some()) {
         return Err(format!("{} is not empty", out.display()));

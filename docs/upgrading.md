@@ -51,8 +51,9 @@ previous agents.
 - **The control plane's service user is `opspilot-server`** (it was `opspilot`, the agent's user too, so an agent on the
   same host could read the job-signing key). `packaging/install-server.sh` creates the user and installs the new unit;
   at the next start systemd hands `/var/lib/opspilot-server` to it (`StateDirectory=`). Re-own what you added for the
-  old user: TLS key files, and backup directories (`sudo chown -R opspilot-server: /var/backups/opspilot`). Run
-  `backup` and `restore` as `opspilot-server` from now on. Keep the `opspilot` user if an agent runs on the host;
+  old user: TLS key files, and backup directories (`sudo chown -R opspilot-server: /var/backups/opspilot`). The
+  pre-upgrade backup runs as `opspilot`, because the data directory is still its own until the restart; the installer
+  prints the exact commands. Run `backup` and `restore` as `opspilot-server` from then on. Keep the `opspilot` user if an agent runs on the host;
   remove it otherwise.
 - **A password change or reset also ends the user's API tokens.** Sign in to the CLI again (`opspilot login`) after
   changing your password.

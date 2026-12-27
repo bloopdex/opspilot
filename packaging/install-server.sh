@@ -79,12 +79,16 @@ systemctl daemon-reload
 echo
 echo "Installed $version."
 if systemctl is-active --quiet opspilot-server; then
-  cat <<'MSG'
-The running server still uses the previous version. Back up (backups do not change the database), then restart:
-  sudo install -d -o opspilot-server -g opspilot-server -m 0700 /var/backups/opspilot
-  sudo -u opspilot-server opspilot-server backup --data-dir /var/lib/opspilot-server --out /var/backups/opspilot/pre-upgrade-$(date +%F-%H%M)
-  sudo systemctl restart opspilot-server
-MSG
+  # Until the restart, the data directory keeps its owner (before 4.1: opspilot); systemd hands it over at the start.
+  owner=$(stat -c %U /var/lib/opspilot-server 2>/dev/null || echo opspilot-server)
+  case $owner in ""|*[!a-z0-9_-]*) owner=opspilot-server ;; esac
+  echo "The running server still uses the previous version. Back up (backups do not change the database), then restart:"
+  echo "  sudo install -d -o $owner -g $owner -m 0700 /var/backups/opspilot"
+  echo "  sudo -u $owner opspilot-server backup --data-dir /var/lib/opspilot-server --out /var/backups/opspilot/pre-upgrade-\$(date +%F-%H%M)"
+  echo "  sudo systemctl restart opspilot-server"
+  if [ "$owner" != opspilot-server ]; then
+    echo "  sudo chown -R opspilot-server: /var/backups/opspilot     # the server now runs as opspilot-server"
+  fi
 else
   cat <<'MSG'
 Next:

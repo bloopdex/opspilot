@@ -292,14 +292,18 @@ enum ExecutionsCmd {
 
 #[derive(Subcommand)]
 enum ChecksCmd {
+    /// Checks with their status and latency
     List,
     /// Add a check: --http URL or --tcp host:port.
     Add {
         name: String,
+        /// An http(s) URL that must answer 2xx/3xx
         #[arg(long, conflicts_with = "tcp", required_unless_present = "tcp")]
         http: Option<String>,
+        /// host:port that must accept a TCP connection
         #[arg(long)]
         tcp: Option<String>,
+        /// Seconds between runs (10–86400); the timeout is 10 s, or less for short intervals
         #[arg(long, default_value_t = 60)]
         interval: u32,
     },
