@@ -6,6 +6,48 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+## 2.0.0 — 2026-12-27
+
+Procedures, approvals, automation, alerts, incidents and dependencies, on the same safety model.
+
+### Added
+
+- **Procedures**: named, versioned lists of typed steps (server, action, params, `when` success/failure/always,
+  retries, timeout), checked when saved. Dry run shows every step, its class and impact, and whether it can start.
+  Runs are recorded state machines (every start, success, retry, failure and skip with its reason) that continue
+  after a control-plane restart. Cancel stops further steps.
+- **Approvals**: a class (Settings) or a procedure can require a second person. The requester cannot approve;
+  requests expire after one hour; approving re-checks the requester, the class and the server.
+- **Automations** (admin): run one pinned procedure version on a schedule (5 min to 7 days) or when an alert rule
+  fires, limited to allowed classes and `max_runs_per_hour`, never overlapping. Created disabled; enabling needs the
+  name typed.
+- **Alert rules**: metric above/below a threshold for a duration, check down, agent offline; one alert per rule and
+  subject, with history. A rule can open an incident or add to the open one.
+- **Incidents**: severity, status (open, acknowledged, resolved), a timeline of alerts, notes, executions and runs,
+  affected resources.
+- **Resources and dependencies**: applications, databases, caches, workers, external services and services, on
+  servers and units, with acyclic "depends on" edges. Non-observe actions and runs show what they may affect before
+  confirmation, and record it in the decision.
+- **Dashboard**: Procedures, Runs, Approvals, Incidents, Alerts, Resources and Automations pages; overview cards for
+  firing alerts, open incidents, pending approvals and running runs; impact in the review dialogs.
+- **CLI**: `procedures list|show|apply|run`, `runs`, `approvals`, `incidents`, `alerts`; `status` includes alerts,
+  incidents and approvals.
+- **API**: the endpoints above under `/api/v1`, `GET /impact`, `incident_id` on executions.
+
+### Changed
+
+- `POST /executions` returns 202 with an approval when the class needs approval (off by default). `opspilot exec`
+  then exits 1.
+- Database schema 2 (automatic migration from 1).
+
+### Security
+
+- An independent review of 2.0 found two high, two medium and three low issues, all fixed with tests before
+  release: an operator could trigger an admin's automation by editing its alert rule; a step timeout could re-run a
+  job the agent had already taken; a crash window could queue a step twice; enabling an automation lacked server-side
+  confirmation; approvals and run steps did not re-check the requester and class; a held request could follow a
+  reused server id; alert rules were unbounded. Details: [docs/threat-model.md](docs/threat-model.md#security-review-20).
+
 ## 1.0.0 — 2026-12-27
 
 First release: safe, explainable remote operations with inventory and monitoring.

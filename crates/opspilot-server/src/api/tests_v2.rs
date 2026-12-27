@@ -357,6 +357,12 @@ fn automations_run_only_within_their_policy() {
         &format!("/api/v1/automations/{}", at["id"]),
         Some(json!({"enabled": true})),
     );
+    assert_eq!(s, 428, "enabling needs the automation's name typed");
+    let (s, _) = c.call(
+        "PUT",
+        &format!("/api/v1/automations/{}", at["id"]),
+        Some(json!({"enabled": true, "confirm": "every-5"})),
+    );
     assert_eq!(s, 200);
     due(&at["id"]);
     let (_, list) = c.get("/api/v1/runs");
@@ -385,7 +391,7 @@ fn automations_run_only_within_their_policy() {
     c.call(
         "PUT",
         &format!("/api/v1/automations/{}", bad["id"]),
-        Some(json!({"enabled": true})),
+        Some(json!({"enabled": true, "confirm": "restarts"})),
     );
     due(&bad["id"]);
     let (_, bad2) = c.get(&format!("/api/v1/automations/{}", bad["id"]));
@@ -477,7 +483,7 @@ fn alerts_open_incidents_and_impact_is_explained() {
     );
     let (_, au) = c.post(
         "/api/v1/automations",
-        json!({"name": "on-cpu", "procedure_id": p["id"], "trigger": "alert", "alert_rule_id": rule["id"], "allowed_classes": ["observe"], "enabled": true}),
+        json!({"name": "on-cpu", "procedure_id": p["id"], "trigger": "alert", "alert_rule_id": rule["id"], "allowed_classes": ["observe"], "enabled": true, "confirm": "on-cpu"}),
     );
     assert_eq!(alerting::tick(&srv.state).unwrap(), 1);
     assert_eq!(
@@ -604,7 +610,27 @@ fn runs_continue_after_a_restart() {
     let fresh = restart(&srv);
     a.finish(&job.job, ResultStatus::Succeeded, "");
     runs::tick(&fresh).unwrap();
+    // A crash between queueing step b and recording it: the next tick adopts that execution instead of queueing again.
+    let id = run["id"].as_i64().unwrap();
+    fresh
+        .db()
+        .execute_batch(&format!(
+            "UPDATE runs SET execution_id = NULL WHERE id = {id};
+             DELETE FROM run_events WHERE run_id = {id} AND kind = 'started' AND step = 2;"
+        ))
+        .unwrap();
+    runs::tick(&fresh).unwrap();
+    let count: i64 = fresh
+        .db()
+        .query_row(
+            "SELECT count(*) FROM executions WHERE run_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 2, "step b was queued once");
     let job2 = a.poll().unwrap();
+    assert!(a.poll().is_none());
     a.finish(&job2.job, ResultStatus::Succeeded, "");
     runs::tick(&fresh).unwrap();
     let status: String = fresh
@@ -617,4 +643,98 @@ fn runs_continue_after_a_restart() {
         .unwrap();
     assert_eq!(status, "succeeded");
     assert!(store::now() > 0);
+}
+
+/// Findings of the 2.0 security review, kept fixed.
+#[test]
+fn authority_cannot_be_borrowed_or_doubled() {
+    let srv = start();
+    let mut c = admin(&srv);
+    let (id, a) = enrolled(&srv, &mut c, "app-1");
+    let mut op = user(&srv, &mut c, "op", "operator");
+
+    // An alert rule that triggers an automation is the admin's: an operator cannot fire it by editing the rule.
+    let rule = json!({"name": "cpu", "kind": "metric", "metric": "cpu", "op": ">", "threshold": 99.0, "severity": "major"});
+    let (_, r) = op.post("/api/v1/alert-rules", rule.clone());
+    let (_, p) = c.post(
+        "/api/v1/procedures",
+        json!({"name": "check", "steps": [status_step("a", "success")]}),
+    );
+    let (s, _) = c.post(
+        "/api/v1/automations",
+        json!({"name": "on-cpu", "procedure_id": p["id"], "trigger": "alert", "alert_rule_id": r["id"], "allowed_classes": ["observe"]}),
+    );
+    assert_eq!(s, 201);
+    let mut lowered = rule.clone();
+    lowered["threshold"] = json!(-1.0);
+    let path = format!("/api/v1/alert-rules/{}", r["id"]);
+    assert_eq!(op.call("PUT", &path, Some(lowered.clone())).0, 403);
+    assert_eq!(op.call("DELETE", &path, None).0, 403);
+    assert_eq!(c.call("PUT", &path, Some(lowered)).0, 200);
+
+    // A step's timeout never re-runs a job the agent already took.
+    let (_, slow) = c.post(
+        "/api/v1/procedures",
+        json!({"name": "slow", "steps": [{"name": "s", "server": "app-1", "action": "service.status",
+            "params": {"unit": "app.service"}, "timeout_secs": 10, "retries": 2, "retry_delay_secs": 0}]}),
+    );
+    let (_, run) = c.post(
+        &format!("/api/v1/procedures/{}/runs", slow["id"]),
+        json!({}),
+    );
+    runs::tick(&srv.state).unwrap();
+    let job = a.poll().unwrap();
+    srv.state
+        .db()
+        .execute(
+            "UPDATE runs SET step_started_at = step_started_at - 100 WHERE id = ?1",
+            [run["id"].as_i64().unwrap()],
+        )
+        .unwrap();
+    runs::tick(&srv.state).unwrap();
+    assert!(a.poll().is_none(), "no second job while the first runs");
+    a.finish(&job.job, ResultStatus::Succeeded, "");
+    runs::tick(&srv.state).unwrap();
+    let (_, done) = c.get(&format!("/api/v1/runs/{}", run["id"]));
+    assert_eq!(done["status"], "succeeded", "{done}");
+
+    // An approval runs with its requester's current standing: a disabled requester's request does not run.
+    c.call(
+        "PUT",
+        "/api/v1/system/policy",
+        Some(json!({"approval": {"operate": true}})),
+    );
+    let (s, held) = op.post(
+        "/api/v1/executions",
+        json!({"server_id": id, "action": "service.start", "params": {"unit": "app.service"}}),
+    );
+    assert_eq!(s, 202, "{held}");
+    let (_, users) = c.get("/api/v1/users");
+    let uid = users["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["username"] == "op")
+        .unwrap()["id"]
+        .clone();
+    assert_eq!(
+        c.call(
+            "PATCH",
+            &format!("/api/v1/users/{uid}"),
+            Some(json!({"disabled": true}))
+        )
+        .0,
+        200
+    );
+    let aid = held["approval"]["id"].as_i64().unwrap();
+    let (s, v) = c.post(&format!("/api/v1/approvals/{aid}/approve"), json!({}));
+    assert!(
+        s == 403
+            && v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("can no longer"),
+        "{v}"
+    );
+    assert!(a.poll().is_none(), "nothing ran");
 }

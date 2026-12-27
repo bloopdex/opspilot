@@ -5,11 +5,11 @@
 OpsPilot uses semantic versioning for the whole product (control plane, agent, CLI and dashboard share one
 version). Three interfaces carry their own version:
 
-| Interface | Version in 1.0 | Rule |
+| Interface | Version in 2.0 | Rule |
 |---|---|---|
 | HTTP API | `/api/v1` | Additive changes only within a major version |
 | Agent protocol | `1` (accepted range 1–1) | The control plane accepts a range. Agents report their protocol at every heartbeat. |
-| Database schema | `PRAGMA user_version` (1 in 1.0) | Migrated forward automatically at start; never downgraded |
+| Database schema | `PRAGMA user_version` (2; 1 in 1.0) | Migrated forward automatically at start; never downgraded |
 
 ## Procedure (control plane)
 
@@ -39,6 +39,18 @@ Each release states which agent protocol versions it accepts. Within a major ver
 previous agents.
 
 ## Version notes
+
+### 2.0.0
+
+- **Schema 1 → 2, automatic.** New tables for procedures, runs, approvals, automations, alert rules, alerts,
+  incidents, resources and dependencies; executions gain `run_id` and `incident_id`. Existing data is kept. Back up
+  first: a 2.0 database cannot be opened by 1.0.
+- **API v1 and agent protocol 1 are unchanged** except for additions. 1.0 agents work with a 2.0 control plane;
+  upgrading agents is optional (they are the same code).
+- **One behaviour change for API clients:** if an admin turns on approvals for a class, `POST /executions` returns
+  202 with `{"approval": …}` instead of 201. Nothing changes until approvals are turned on (all off after the
+  upgrade). `opspilot exec` exits 1 when a request is held.
+- Nothing automatic runs after the upgrade: there are no automations until an admin creates and enables one.
 
 ### 1.0.0
 

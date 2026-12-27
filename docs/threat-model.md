@@ -79,6 +79,32 @@ marked **(untested)**.
 - On Windows, a timed-out command's own child processes are not killed (no job object yet). On Unix, the whole
   process group is killed.
 
+- An operator who can create alert rules can make noise (incidents, firing alerts) but cannot start anything: only an
+  admin-made automation runs on an alert, and its rule is then admin-only.
+- During an emergency stop, procedure steps fail to queue (with retries) instead of pausing. If the stop is lifted
+  during a retry delay, a `when: failure` step (for example diagnostics) may then run. Cancel runs before lifting a
+  stop if that matters.
+- The alert pass holds the database lock while it evaluates all rules (at most 500); a very large fleet with many
+  fleet-wide rules slows the API during the pass. Lists of procedures, automations, rules and resources are not paged.
+
+## Security review (2.0)
+
+An independent review (2026-12-27) of the 2.0 code (procedures, runs, approvals, automations, alerts, incidents,
+resources) confirmed that every path to an execution re-checks the emergency stop, the catalog and the agent, that
+approvals cannot be self-approved or decided twice, and that automations are admin-only with enforced limits. It
+confirmed these issues, all fixed before 2.0.0, with tests (`authority_cannot_be_borrowed_or_doubled`,
+`runs_continue_after_a_restart`):
+
+| # | Severity | Issue | Fix |
+|---|---|---|---|
+| 1 | High | An operator could edit an alert rule an admin's automation used, and so run the automation (with its disruptive steps) on demand; deleting the rule deleted the automation | Changing or deleting a rule used by an automation needs the admin role |
+| 2 | High | A step timeout failed the step even after the agent had taken the job, so a retry (or a failure step) ran alongside the original | Only a job still queued is given up; a taken job runs to its own end |
+| 3 | Medium | A crash between queueing a step and recording it would queue the step again | The next tick adopts the unrecorded execution |
+| 4 | Medium | Enabling an automation had no server-side typed confirmation | `confirm` with the automation's name is required to enable it (API and dashboard) |
+| 5 | Low | Granted approvals and later run steps did not re-check the requester's account and role, or a class that changed since | Both are re-checked; a class outside what was authorized is refused |
+| 6 | Low | A held request named a server id, which can be reused after a delete | The server name is stored with the request and compared at approval |
+| 7 | Low | Unlimited alert rules, each evaluated under the database lock | At most 500 rules |
+
 ## Security review (1.0)
 
 An independent review (2026-12-27) of the agent, the policy, the protocol and the API found no way to bypass the

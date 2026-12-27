@@ -112,8 +112,15 @@ pub enum Authorized<'a> {
         confirm: Option<&'a str>,
     },
     /// Authorized earlier, with the explanation: a procedure run that was started, an approval that was granted. The
-    /// catalog, the server's agent and the emergency stop are checked again now.
-    Earlier(String),
+    /// catalog, the server's agent and the emergency stop are checked again now, and so is everything that
+    /// authorization assumed: the class, the server, and a human requester's current account and role.
+    Earlier {
+        why: String,
+        /// The classes that authorization covered. A class can change later (a host re-declares a named command).
+        classes: Vec<Class>,
+        /// For a held request: the server it named. Server ids can be reused after a delete.
+        server_name: Option<String>,
+    },
 }
 
 pub struct NewExecution<'a> {
@@ -267,7 +274,44 @@ pub fn enqueue(s: &Shared, n: NewExecution) -> ApiResult<Enqueued> {
             }
             hold = controls::approval_required(&db, p.class)?;
         }
-        Authorized::Earlier(e) => why.push(e.clone()),
+        Authorized::Earlier {
+            why: e,
+            classes,
+            server_name,
+        } => {
+            if !classes.contains(&p.class) {
+                return Err(ApiError::forbidden(format!(
+                    "{} is now a {} action, which this was not authorized for",
+                    p.summary,
+                    p.class.as_str()
+                )));
+            }
+            if server_name.as_ref().is_some_and(|n| *n != p.server_name) {
+                return Err(ApiError::conflict(format!(
+                    "the request named server {}; that server is gone",
+                    server_name.as_deref().unwrap_or("")
+                )));
+            }
+            // Automations ("automation:<name>", never a username) are checked by their own policy.
+            if !n.requested_by.starts_with("automation:") {
+                let user: Option<(String, bool)> = db
+                    .query_row(
+                        "SELECT role, disabled FROM users WHERE username = ?1",
+                        [n.requested_by],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let role = user.and_then(|(r, off)| (!off).then(|| Role::parse(&r)).flatten());
+                if role.is_none_or(|r| r < required) {
+                    return Err(ApiError::forbidden(format!(
+                        "{} can no longer request {} actions (account disabled or removed, or role changed)",
+                        n.requested_by,
+                        p.class.as_str()
+                    )));
+                }
+            }
+            why.push(e.clone());
+        }
     }
     if let Some(i) = graph::summary(&p.impact) {
         why.push(i);
@@ -281,7 +325,7 @@ pub fn enqueue(s: &Shared, n: NewExecution) -> ApiResult<Enqueued> {
     if hold {
         let request = json!({
             "server_id": n.server_id, "action": p.action.name, "params": J::Object(p.params.clone()),
-            "reason": reason, "incident_id": n.incident_id, "decision": why.join("; "),
+            "reason": reason, "incident_id": n.incident_id, "decision": why.join("; "), "server_name": p.server_name,
         });
         db.execute(
             "INSERT INTO approvals (kind, request, class, summary, requested_by, required_role, status, created_at, expires_at)

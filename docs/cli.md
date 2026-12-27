@@ -19,7 +19,7 @@ stores the URL and token in the config file ([configuration.md](configuration.md
 
 | Command | Does |
 |---|---|
-| `opspilot status` | Servers needing attention, failing checks, running and failed executions, emergency stop |
+| `opspilot status` | Servers needing attention, failing checks, firing alerts, open incidents, pending approvals, running and failed executions, emergency stop |
 | `opspilot servers list` | Servers with agent status, CPU, memory, fullest disk |
 | `opspilot servers show <server>` | One server: facts, metrics, services, capabilities |
 | `opspilot servers add <name> [--description …] [--label k=v]` | Register a server (admin) |
@@ -32,6 +32,15 @@ stores the URL and token in the config file ([configuration.md](configuration.md
 | `opspilot executions cancel <id>` | Cancel a queued execution |
 | `opspilot checks list` | Checks with status and latency |
 | `opspilot checks add <name> --http <url> \| --tcp <host:port> [--interval <secs>]` | Add a check |
+| `opspilot procedures list` | Procedures with their current version |
+| `opspilot procedures show <procedure> [--at-version N]` | Steps of a procedure (name or id) |
+| `opspilot procedures apply <file.json>` | Create a procedure, or save a new version of the one with that name (admin) |
+| `opspilot procedures run <procedure> [--dry-run] [--reason …] [--confirm <name>] [--incident <id>] [--no-wait]` | Start a run and follow its events |
+| `opspilot runs list \| show <id> \| cancel <id>` | Procedure runs |
+| `opspilot approvals list [--all] \| approve <id> \| reject <id> [--note …]` | Requests waiting for a second person |
+| `opspilot incidents list [--all] \| show <id>` | Incidents and their timelines |
+| `opspilot incidents open <title> [--severity …] [--summary …] \| note <id> <text> \| ack \| resolve \| reopen <id>` | Work an incident |
+| `opspilot alerts [--all]` | Firing alerts, or the history |
 
 `<server>` is a name or an id. Run `opspilot <command> --help` for every option.
 
@@ -49,6 +58,23 @@ Parameters are `key=value`. Integer parameters are sent as numbers. Arguments of
 `args.<name>=value`. The value is passed as one argv element on the host, never through a shell. `exec` waits until
 the execution finishes, then prints stdout, stderr and the outcome. Disruptive actions need `--confirm` with the
 server name.
+
+If the action needs a second person's approval, `exec` prints the approval request and exits 1 (0 with `--no-wait`):
+nothing has run yet. When a confirmation is missing, the error lists the resources the action may affect.
+
+### Procedures
+
+A procedure file is JSON: `{"name", "description"?, "requires_approval"?, "steps": [...]}`, with steps as in
+[api.md](api.md#procedures-runs-and-approvals-20). Keep procedure files in version control and `apply` them.
+
+```sh
+opspilot procedures apply restart-app.json
+opspilot procedures run restart-app --dry-run                 # the plan: each step, its class, can it start
+opspilot procedures run restart-app --confirm restart-app --incident 12 --reason "5xx spike"
+```
+
+`run` follows the run's events until it ends and exits 0 only if it succeeded. A run held for approval exits 1 (0
+with `--no-wait`).
 
 ## Exit codes
 

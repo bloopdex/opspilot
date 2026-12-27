@@ -81,6 +81,7 @@ enum Cmd {
     Incidents(IncidentsCmd),
     /// Firing alerts (--all for the history).
     Alerts {
+        /// Every alert, not only the firing ones.
         #[arg(long)]
         all: bool,
     },
@@ -90,6 +91,7 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum ProceduresCmd {
+    /// Procedures with their current version.
     List,
     /// One procedure (name or id) with its steps.
     Show {
@@ -99,15 +101,14 @@ enum ProceduresCmd {
         at_version: Option<i64>,
     },
     /// Create a procedure from a JSON file, or save a new version if one with its name exists (admin).
-    Apply {
-        file: PathBuf,
-    },
+    Apply { file: PathBuf },
     /// Start a run and follow it until it finishes.
     Run {
         procedure: String,
         /// Show what would run, and whether it can start, without running anything.
         #[arg(long)]
         dry_run: bool,
+        /// Recorded with the run and each of its executions.
         #[arg(long)]
         reason: Option<String>,
         /// For procedures with disruptive steps: the procedure name, typed again.
@@ -116,6 +117,7 @@ enum ProceduresCmd {
         /// Link the run to an incident.
         #[arg(long)]
         incident: Option<i64>,
+        /// Print the run id (or the approval request) and return.
         #[arg(long)]
         no_wait: bool,
     },
@@ -123,17 +125,15 @@ enum ProceduresCmd {
 
 #[derive(Subcommand)]
 enum RunsCmd {
+    /// Recent runs.
     List {
         #[arg(long, default_value_t = 20)]
         limit: u32,
     },
     /// A run with its events.
-    Show {
-        id: i64,
-    },
-    Cancel {
-        id: i64,
-    },
+    Show { id: i64 },
+    /// Cancel a pending or running run: no further step starts.
+    Cancel { id: i64 },
 }
 
 #[derive(Subcommand)]
@@ -143,11 +143,13 @@ enum ApprovalsCmd {
         #[arg(long)]
         all: bool,
     },
+    /// Approve someone else's request; it runs at once.
     Approve {
         id: i64,
         #[arg(long)]
         note: Option<String>,
     },
+    /// Reject a request (or withdraw your own); nothing runs.
     Reject {
         id: i64,
         #[arg(long)]
@@ -163,9 +165,8 @@ enum IncidentsCmd {
         all: bool,
     },
     /// One incident with its timeline.
-    Show {
-        id: i64,
-    },
+    Show { id: i64 },
+    /// Open an incident by hand.
     Open {
         title: String,
         /// minor, major or critical.
@@ -174,19 +175,14 @@ enum IncidentsCmd {
         #[arg(long)]
         summary: Option<String>,
     },
-    Note {
-        id: i64,
-        message: String,
-    },
-    Ack {
-        id: i64,
-    },
-    Resolve {
-        id: i64,
-    },
-    Reopen {
-        id: i64,
-    },
+    /// Add a note to the timeline.
+    Note { id: i64, message: String },
+    /// Acknowledge: someone is on it.
+    Ack { id: i64 },
+    /// Resolve the incident.
+    Resolve { id: i64 },
+    /// Reopen a resolved incident.
+    Reopen { id: i64 },
 }
 
 #[derive(Subcommand)]

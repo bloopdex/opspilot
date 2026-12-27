@@ -19,6 +19,7 @@ pub enum Class {
 }
 
 impl Class {
+    pub const ALL: [Class; 3] = [Class::Observe, Class::Operate, Class::Disruptive];
     pub fn as_str(self) -> &'static str {
         match self {
             Class::Observe => "observe",

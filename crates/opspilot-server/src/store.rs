@@ -247,7 +247,8 @@ CREATE TABLE runs (
     created_at INTEGER NOT NULL,
     started_at INTEGER,
     finished_at INTEGER,
-    cancelled_by TEXT
+    cancelled_by TEXT,
+    classes TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX runs_by_status ON runs (status, id);
 CREATE INDEX runs_by_automation ON runs (automation_id, created_at);

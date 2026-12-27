@@ -15,10 +15,11 @@ There is no shell anywhere. Commands are argv arrays that the host defines, with
 request records who asked, why, and why it was allowed. Jobs are signed. An agent runs a job at most once, and a job
 whose outcome is unknown is reported as *lost*, never as a success.
 
-> Status: **1.0.0**. Inventory, monitoring, HTTP/TCP checks, remote operations, the dashboard and the CLI.
-> Procedures, alerts, incidents and dependencies are planned for 2.0 ([ROADMAP.md](ROADMAP.md)).
+> Status: **2.0.0**. Inventory, monitoring, checks, remote operations, procedures, approvals, automation, alerts,
+> incidents and dependencies, from the dashboard and the CLI. Notifications and correlation are planned for 3.0
+> ([ROADMAP.md](ROADMAP.md)).
 
-## What it does (1.0)
+## What it does (2.0)
 
 | Area | Included |
 |---|---|
@@ -26,7 +27,10 @@ whose outcome is unknown is reported as *lost*, never as a success.
 | Monitoring | CPU, memory, swap, load, network, disks, uptime; history from 1 hour to 30 days; failed services; a "needs attention" overview |
 | Checks | HTTP (status, latency, body substring) and TCP checks run by the control plane, with availability and failure history |
 | Operations | `system.info`, `process.list`, `service.status/start/stop/restart`, `logs.tail`, `command.run` (host-defined), `check.http/tcp` from the host |
-| Safety | Risk classes, a role policy, typed confirmation, the emergency stop, the agent's local policy, signed jobs, at-most-once execution, an audit log |
+| Procedures | Versioned multi-step runbooks with conditions, retries and timeouts; dry run; runs recorded step by step that survive a restart |
+| Automation | Admin-defined, disabled by default: a pinned procedure on a schedule or an alert, limited to allowed classes and a rate |
+| Incidents | Alert rules (metric, check, agent offline), incidents with a timeline, resources with dependencies, and the impact of an action shown before you confirm it |
+| Safety | A second person's approval per class or procedure, risk classes, a role policy, typed confirmation, the emergency stop, the agent's local policy, signed jobs, at-most-once execution, an audit log |
 | Access | Users with viewer, operator and admin roles; API tokens for the CLI; CSRF-protected sessions |
 
 It does not replace Prometheus, Ansible or a full RMM. See [docs/research/phase-0-research.md](docs/research/phase-0-research.md)

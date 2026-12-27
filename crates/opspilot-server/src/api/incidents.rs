@@ -184,6 +184,24 @@ async fn list_rules(State(s): State<Shared>, _a: Auth) -> ApiResult<Json<J>> {
     Ok(Json(json!({ "items": items })))
 }
 
+/// Rules are evaluated every 15 s under the database lock; this keeps a pass short.
+const MAX_RULES: i64 = 500;
+
+/// A rule that triggers an automation decides when that automation runs, so changing it is an admin decision.
+fn guard_automated(db: &Connection, a: &Auth, rule: i64) -> ApiResult<()> {
+    let n: i64 = db.query_row(
+        "SELECT count(*) FROM automations WHERE alert_rule_id = ?1",
+        [rule],
+        |r| r.get(0),
+    )?;
+    if n > 0 && a.role < Role::Admin {
+        return Err(ApiError::forbidden(
+            "an automation runs when this rule fires; changing or deleting it needs the admin role",
+        ));
+    }
+    Ok(())
+}
+
 async fn create_rule(
     State(s): State<Shared>,
     a: Auth,
@@ -192,6 +210,12 @@ async fn create_rule(
     a.require(Role::Operator)?;
     let db = s.db();
     check_rule(&db, &r)?;
+    let count: i64 = db.query_row("SELECT count(*) FROM alert_rules", [], |r| r.get(0))?;
+    if count >= MAX_RULES {
+        return Err(ApiError::unprocessable(format!(
+            "at most {MAX_RULES} alert rules"
+        )));
+    }
     let now = store::now();
     db.execute(
         "INSERT INTO alert_rules (name, kind, server_id, metric, op, threshold, for_secs, check_id, severity, open_incident,
@@ -223,6 +247,7 @@ async fn update_rule(
     a.require(Role::Operator)?;
     let db = s.db();
     load_rule(&db, id)?;
+    guard_automated(&db, &a, id)?;
     check_rule(&db, &r)?;
     db.execute(
         "UPDATE alert_rules SET name = ?1, kind = ?2, server_id = ?3, metric = ?4, op = ?5, threshold = ?6, for_secs = ?7,
@@ -258,6 +283,7 @@ async fn delete_rule(
     a.require(Role::Operator)?;
     let db = s.db();
     let v = load_rule(&db, id)?;
+    guard_automated(&db, &a, id)?;
     db.execute("DELETE FROM alert_rules WHERE id = ?1", [id])?;
     record(
         &db,

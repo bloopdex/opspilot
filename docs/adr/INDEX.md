@@ -10,5 +10,7 @@
 | [006](006-typed-capabilities-and-agent-policy.md) | Typed action catalog, enforced twice; never a shell | accepted |
 | [007](007-dashboard-stack.md) | Dashboard — React, Vite, Tailwind, served by the control plane | accepted |
 | [008](008-metrics-sampling.md) | Host metrics sampled by the agent, stored downsampled in SQLite | accepted |
+| [009](009-procedures-as-recorded-state-machines.md) | Procedures run as recorded state machines; automation is an explicit policy | accepted |
+| [010](010-resource-graph-and-impact.md) | A small resource graph explains impact; it does not decide | accepted |
 
 Format: Context/Problem → Options → Decision → Why → Consequences → Revisit when (SoT §17).

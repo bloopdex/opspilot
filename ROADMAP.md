@@ -30,16 +30,16 @@ Inventory, monitoring, checks and single remote operations, from the dashboard a
 (incidents, resources and dependencies, impact analysis).
 
 **Acceptance criteria**
-- Procedures: named, versioned, multi-step (target, action, params, condition, retries, timeout). Runs are recorded
+- [x] Procedures: named, versioned, multi-step (target, action, params, condition, retries, timeout). Runs are recorded
   state machines that survive a control-plane restart. Dry run. Cancel.
-- Approvals: a policy can require a second person for a class or a procedure. The requester cannot approve.
-- Schedules and event triggers run procedures only under an explicit automation policy: which procedure, which
+- [x] Approvals: a policy can require a second person for a class or a procedure. The requester cannot approve.
+- [x] Schedules and event triggers run procedures only under an explicit automation policy: which procedure, which
   targets, which classes, with a rate limit. Nothing automatic is enabled by default.
-- Alert rules (metric threshold over a duration, check down, agent offline), deduplicated, with state history.
-- Incidents (severity, status, timeline, affected resources), opened by hand or from an alert.
-- Resources (application, database, cache, worker, external, service) and dependency edges. Disruptive actions show
+- [x] Alert rules (metric threshold over a duration, check down, agent offline), deduplicated, with state history.
+- [x] Incidents (severity, status, timeline, affected resources), opened by hand or from an alert.
+- [x] Resources (application, database, cache, worker, external, service) and dependency edges. Disruptive actions show
   the dependents that may be affected before confirmation.
-- Migration from 1.0 is automatic (schema 1 → 2). API v1 and agent protocol 1 stay compatible.
+- [x] Migration from 1.0 is automatic (schema 1 → 2). API v1 and agent protocol 1 stay compatible.
 
 ## 3.0: Notifications, correlation and fleet scale
 

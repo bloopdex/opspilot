@@ -301,6 +301,11 @@ pub fn start(s: &Shared, st: Start) -> ApiResult<Started> {
             )
         }
     };
+    // What the start authorized: every class up to the highest (a person), or the automation's allowed classes.
+    let classes: Vec<Class> = match &st.starter {
+        Starter::User { .. } => Class::ALL.into_iter().filter(|c| *c <= top).collect(),
+        Starter::Automation { allowed, .. } => allowed.clone(),
+    };
     let automation_id = match st.starter {
         Starter::Automation { id, .. } => Some(id),
         Starter::User { .. } => None,
@@ -313,8 +318,8 @@ pub fn start(s: &Shared, st: Start) -> ApiResult<Started> {
         .map(|r| r.chars().take(500).collect::<String>());
     db.execute(
         "INSERT INTO runs (procedure_id, procedure_name, version, steps, status, requested_by, trigger, reason, decision,
-             incident_id, automation_id, created_at, started_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+             incident_id, automation_id, created_at, started_at, classes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             st.procedure_id,
             name,
@@ -328,7 +333,8 @@ pub fn start(s: &Shared, st: Start) -> ApiResult<Started> {
             st.incident_id,
             automation_id,
             now,
-            (!approval).then_some(now)
+            (!approval).then_some(now),
+            serde_json::to_string(&classes).unwrap_or_default()
         ],
     )?;
     let run = db.last_insert_rowid();
@@ -418,12 +424,14 @@ struct State {
     requested_by: String,
     decision: String,
     incident: Option<i64>,
+    /// The classes authorized at start; a step whose class differs now is refused.
+    classes: Vec<Class>,
 }
 
 fn load_state(db: &Connection, id: i64) -> rusqlite::Result<Option<State>> {
     db.query_row(
         "SELECT procedure_name, version, steps, step, attempt, execution_id, step_started_at, next_at, any_failed,
-                requested_by, decision, incident_id
+                requested_by, decision, incident_id, classes
          FROM runs WHERE id = ?1 AND status = 'running'",
         [id],
         |r| {
@@ -440,6 +448,7 @@ fn load_state(db: &Connection, id: i64) -> rusqlite::Result<Option<State>> {
                 requested_by: r.get(9)?,
                 decision: r.get(10)?,
                 incident: r.get(11)?,
+                classes: serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or_default(),
             })
         },
     )
@@ -456,14 +465,44 @@ const FINISHED: [&str; 7] = [
     "expired",
 ];
 
+/// An execution queued for this run that no run event mentions yet. Every recorded step execution appears in an
+/// event (started, succeeded, retry or failed), so anything newer was queued but not recorded.
+fn orphan_execution(db: &Connection, run: i64) -> rusqlite::Result<Option<i64>> {
+    db.query_row(
+        "SELECT max(id) FROM executions WHERE run_id = ?1
+             AND id > coalesce((SELECT max(execution_id) FROM run_events WHERE run_id = ?1), 0)",
+        [run],
+        |r| r.get(0),
+    )
+}
+
 /// Moves one run forward as far as it can go now. Waiting (for an execution or a retry delay) ends the call.
 pub fn advance(s: &Shared, id: i64) -> rusqlite::Result<()> {
     for _ in 0..=MAX_STEPS * 2 {
         let now = store::now();
         let db = s.db();
-        let Some(r) = load_state(&db, id)? else {
+        let Some(mut r) = load_state(&db, id)? else {
             return Ok(());
         };
+        if r.execution.is_none()
+            && let Some(orphan) = orphan_execution(&db, id)?
+        {
+            // A crash between queueing a step and recording it: adopt that execution, never queue the step twice.
+            db.execute(
+                "UPDATE runs SET execution_id = ?1, step_started_at = ?2, next_at = NULL WHERE id = ?3",
+                params![orphan, now, id],
+            )?;
+            event(
+                &db,
+                id,
+                Some(r.step),
+                "started",
+                &format!("execution #{orphan} recovered after a restart"),
+                Some(orphan),
+            );
+            r.execution = Some(orphan);
+            r.step_started = Some(now);
+        }
         if let Some(eid) = r.execution {
             let (status, error): (String, Option<String>) = db.query_row(
                 "SELECT status, error FROM executions WHERE id = ?1",
@@ -491,16 +530,18 @@ pub fn advance(s: &Shared, id: i64) -> rusqlite::Result<()> {
                 );
                 fail_step(&db, id, &r, &why, Some(eid), now)?;
             } else if let (Some(limit), Some(started)) = (limit, r.step_started)
+                && status == "queued"
                 && now >= started + limit as i64
-            {
-                db.execute(
+                // Only a job no agent has taken is given up: a taken one runs to its own end (or timeout, or `lost`),
+                // so a retry or a later step never runs alongside it.
+                && db.execute(
                     "UPDATE executions SET status = 'cancelled', finished_at = ?1, cancelled_by = 'procedure run',
                          error = 'the procedure step gave up waiting before the agent took it'
                      WHERE id = ?2 AND status = 'queued'",
                     params![now, eid],
-                )?;
-                let why =
-                    format!("gave up waiting after {limit} s (execution #{eid} was {status})");
+                )? == 1
+            {
+                let why = format!("no agent took execution #{eid} within {limit} s");
                 fail_step(&db, id, &r, &why, Some(eid), now)?;
             } else {
                 return Ok(());
@@ -570,13 +611,17 @@ pub fn advance(s: &Shared, id: i64) -> rusqlite::Result<()> {
                     action: &step.action,
                     params: &step.params,
                     requested_by: &r.requested_by,
-                    auth: Authorized::Earlier(format!(
-                        "step {} of run #{id} ({} v{}), {}",
-                        r.step + 1,
-                        r.name,
-                        r.version,
-                        r.decision
-                    )),
+                    auth: Authorized::Earlier {
+                        why: format!(
+                            "step {} of run #{id} ({} v{}), {}",
+                            r.step + 1,
+                            r.name,
+                            r.version,
+                            r.decision
+                        ),
+                        classes: r.classes.clone(),
+                        server_name: None,
+                    },
                     reason: Some(&step.name),
                     run_id: Some(id),
                     incident_id: r.incident,

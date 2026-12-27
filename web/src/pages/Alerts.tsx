@@ -633,7 +633,7 @@ export function Automations() {
         danger
         busy={update.isPending}
         error={update.error}
-        onConfirm={() => enabling && update.mutate({ id: enabling.id, body: { enabled: true } })}
+        onConfirm={() => enabling && update.mutate({ id: enabling.id, body: { enabled: true, confirm: enabling.name } })}
         onClose={() => setEnabling(null)}
       >
         {enabling && (

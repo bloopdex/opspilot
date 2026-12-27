@@ -48,12 +48,44 @@ Refusals at steps 2 and 5–6 are written to the audit log with the reason.
 An admin can change the minimum roles under **Settings**. No class can be set below operator. A named command's
 class comes from the host's policy, not from the request.
 
+## Approvals (2.0)
+
+Under **Settings**, an admin can require a second person's approval for a class, and a procedure can require it for
+every run. A held request runs nothing until a different user with the required role approves it. The requester can
+withdraw it but never approve it. A request not decided within one hour is rejected. Approving runs the request at
+once, with the role and confirmation checks of the original request recorded in its decision text. Approving
+re-checks the requester's account and role, the class and the server name: a request whose requester was disabled,
+or whose server was deleted, does not run.
+
+## Procedures and automation (2.0)
+
+- **Procedures** are versioned lists of typed steps. Saving one validates every step against the catalog and the
+  servers. Creating, changing and deleting procedures needs the admin role.
+- **A run** needs the role of the procedure's highest class, and the procedure's name typed when a step is
+  disruptive. That authority is recorded at start, with the classes it covers. Each step is checked again when it
+  is queued: the catalog, the agent's advertised capabilities, the emergency stop, a class no higher than the start
+  covered (a host can re-declare a named command), and the starter's current account and role (disabled or demoted
+  → the step is refused). The agent's local policy applies when it runs. A run snapshots its steps: editing the
+  procedure never changes a running run. A step's `timeout_secs` only withdraws a job no agent has taken; a taken
+  job runs to its own end, so a retry never runs alongside it.
+- **Automations** (admin only) are the only way anything starts without a person: one procedure pinned to a version,
+  the classes it may run, at most `max_runs_per_hour` runs (1–60), never two runs at once. They are created disabled;
+  enabling one needs its name typed. An automation whose procedure contains a class it does not allow refuses to
+  start, with the reason recorded.
+- **Alert rules** can be created and edited by operators, except a rule that an automation uses: changing or
+  deleting that one needs the admin role, because it decides when the automation runs. At most 500 rules.
+- **Impact**: before a non-observe action or run, the dashboard and the CLI show the resources that may be affected
+  (from the resource graph). The decision text records it. Impact informs; it never allows or refuses.
+
 ## Emergency stop
 
 **Settings → Engage emergency stop** halts execution across the fleet at once. New requests are refused (HTTP 423)
 and queued jobs are not handed to agents. Jobs an agent already started run to their timeout. Monitoring continues.
 Turning it off needs the word `resume` typed. Both changes are audited. Queued jobs expire after 10 minutes, so a
 long stop does not leave a backlog that runs later.
+
+During a stop, procedure steps cannot be queued: each such step fails (or retries) with the reason, and automations
+start nothing.
 
 Each host has its own kill switch: `[execution] enabled = false` in `agent.toml` (only observe actions run).
 
@@ -96,14 +128,15 @@ append-only by convention: a database administrator could edit it. A tamper-evid
 agent_revoked`, it exits with code 3, its queued jobs are cancelled and unused enrollment tokens are deleted. To bring
 the server back, enroll a new agent. The old key is never accepted again.
 
-## Known limits in 1.0
+## Known limits
 
 - One control plane; no high availability.
 - Permissions are global per role. Group-scoped permissions are planned for 3.0.
 - Agent key rotation needs re-enrollment. Operator-triggered rotation is planned for 3.0.
 - The control-plane signing key is a file. Anyone who can read the data directory can sign jobs. Every agent still
   enforces its own policy.
-- No approvals (two-person rule) yet. Planned for 2.0.
+- A procedure step names its server by name. Renaming servers (admin) changes where later steps of a running run,
+  and automations pinned to a version, send their actions.
 - Viewers can read every execution's output: never pass secrets as command arguments.
 - Behind a proxy, bind the server to loopback or a private interface: client addresses come from
   `X-Forwarded-For`, which a direct client could spoof to evade rate limits.

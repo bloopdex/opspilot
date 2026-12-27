@@ -548,6 +548,11 @@ async fn approve(
     if ap["kind"] == "execution" {
         let req = ap["request"].clone();
         let requester = ap["requested_by"].as_str().unwrap_or("").to_string();
+        let classes: Vec<Class> = ap["class"]
+            .as_str()
+            .and_then(Class::parse)
+            .into_iter()
+            .collect();
         let approver = format!("{} ({})", a.username, a.role.as_str());
         let s2 = s.clone();
         let out = super::blocking(move || {
@@ -558,10 +563,14 @@ async fn approve(
                     action: req["action"].as_str().unwrap_or(""),
                     params: &req["params"],
                     requested_by: &requester,
-                    auth: Authorized::Earlier(format!(
-                        "requested by {requester}: {}; approved by {approver}",
-                        req["decision"].as_str().unwrap_or("")
-                    )),
+                    auth: Authorized::Earlier {
+                        why: format!(
+                            "requested by {requester}: {}; approved by {approver}",
+                            req["decision"].as_str().unwrap_or("")
+                        ),
+                        classes,
+                        server_name: req["server_name"].as_str().map(str::to_string),
+                    },
                     reason: req["reason"].as_str(),
                     run_id: None,
                     incident_id: req["incident_id"].as_i64(),
@@ -665,6 +674,8 @@ struct AutomationReq {
     allowed_classes: Option<Vec<String>>,
     max_runs_per_hour: Option<i64>,
     enabled: Option<bool>,
+    /// Enabling needs the automation's name, typed: from then on it runs without anyone clicking.
+    confirm: Option<String>,
 }
 
 const AUTO_COLS: &str = "a.id, a.name, a.procedure_id, p.name, a.version, p.version, a.trigger, a.interval_minutes,
@@ -736,7 +747,7 @@ fn check_version(db: &Connection, procedure: i64, version: i64) -> ApiResult<()>
         .ok_or_else(|| ApiError::unprocessable(format!("the procedure has no version {version}")))
 }
 
-/// Automations are created disabled unless `enabled` is sent; enabling one is a separate, audited decision.
+/// Automations are created disabled unless `enabled` is sent with `confirm`; enabling one is an audited decision.
 async fn create_automation(
     State(s): State<Shared>,
     a: Auth,
@@ -798,6 +809,9 @@ async fn create_automation(
         return Err(ApiError::unprocessable("max_runs_per_hour is 1–60"));
     }
     let enabled = r.enabled.unwrap_or(false);
+    if enabled {
+        confirmed(&r.confirm, &name)?;
+    }
     let now = store::now();
     db.execute(
         "INSERT INTO automations (name, procedure_id, version, trigger, interval_minutes, alert_rule_id, allowed_classes,
@@ -863,6 +877,9 @@ async fn update_automation(
         && !(1..=60).contains(&m)
     {
         return Err(ApiError::unprocessable("max_runs_per_hour is 1–60"));
+    }
+    if r.enabled == Some(true) && cur["enabled"] == false {
+        confirmed(&r.confirm, cur["name"].as_str().unwrap_or(""))?;
     }
     let allowed = r.allowed_classes.as_deref().map(classes).transpose()?;
     let now = store::now();

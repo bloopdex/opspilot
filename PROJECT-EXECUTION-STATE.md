@@ -6,9 +6,9 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 | Field | Value |
 |---|---|
 | Target version | 4.0.0 |
-| Current version | 1.0.0 |
-| Lifecycle stage (SoT §15) | EVOLUTION (toward 2.0) |
-| Current phase | 1.0 release; then Phase 4 (Procedures and Automation) for 2.0 |
+| Current version | 2.0.0 (prepared; see Latest release for what GitHub confirms) |
+| Lifecycle stage (SoT §15) | EVOLUTION (2.0 release, then 3.0) |
+| Current phase | 2.0 release (Phases 4–6 slice); then 3.0 |
 | Branch | `main` |
 | Repository | https://github.com/bloopdex/opspilot (public) |
 | Latest release | v1.0.0, 2026-12-27: tag on `2cb16b3`, release run 52091648948, https://github.com/bloopdex/opspilot/releases/tag/v1.0.0 (3 archives + SHA256SUMS; Linux archive checked against it), image `ghcr.io/bloopdex/opspilot:1.0.0` (`sha256:806a47f6…`, pulled anonymously) |
@@ -22,11 +22,11 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 | 1 | Foundation | 1.0 | DONE: workspace, core crate, store/migrations, auth, CI configuration |
 | 2 | MVP: inventory and monitoring | 1.0 | DONE: servers, enrollment, agent heartbeats and metrics, history, checks, overview |
 | 3 | Remote Operations Engine | 1.0 | DONE: catalog, two-step authorization, signed jobs, at-most-once ledger, spool, lost-job detection, emergency stop |
-| 4 | Procedures and Automation | 2.0 | NOT STARTED |
-| 5 | Incidents and Dependencies | 2.0 | NOT STARTED |
-| 6 | Advanced Monitoring (alerts, notifications, correlation) | 2.0 / 3.0 | NOT STARTED |
-| 7 | Full Dashboard and CLI | 1.0 slice DONE | 1.0 pages and CLI done; grows with each release |
-| 8 | Security and Reliability Hardening | 1.0 slice DONE | threat model, independent security review (see below); continues each release |
+| 4 | Procedures and Automation | 2.0 | DONE: versioned procedures, recorded runs (restart-safe), dry run, approvals, automations (schedule, alert) with policy |
+| 5 | Incidents and Dependencies | 2.0 | DONE: incidents with timelines, resources, acyclic dependencies, impact before confirmation |
+| 6 | Advanced Monitoring (alerts, notifications, correlation) | 2.0 / 3.0 | 2.0 slice DONE (alert rules, dedup, history); notifications and correlation are 3.0 |
+| 7 | Full Dashboard and CLI | 2.0 slice DONE | 2.0 pages (procedures, runs, approvals, incidents, alerts, resources, automations) and CLI commands |
+| 8 | Security and Reliability Hardening | 2.0 slice DONE | independent reviews of 1.0 and 2.0 (see below); continues each release |
 | 9 | Performance, Packaging and Release | 1.0 slice DONE | packaging, CI, release workflow; performance baselines are 4.0 |
 
 ## Milestones
@@ -37,7 +37,8 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 - [x] M4 Dashboard with browser e2e and axe (`038f59a`)
 - [x] M5 Packaging, CI, docs (`86aabf9`); repository created; CI green on GitHub (run 52090619444: lint, test ubuntu-24.04 and windows-2025, supply-chain, web, docker)
 - [x] M6 v1.0.0 released (tag, archives, checksums, image) and confirmed by GitHub
-- [ ] M7 v2.0.0 · M8 v3.0.0 · M9 v4.0.0
+- [x] M7a 2.0 server and CLI (`8e3d328`), dashboard (`eeed4ea`), review fixes and docs (next commit)
+- [ ] M7 v2.0.0 released and confirmed by GitHub · M8 v3.0.0 · M9 v4.0.0
 
 ## Verified test results (local, Windows 11, Rust 1.99.1, Node 26, 2026-12-27)
 
@@ -45,16 +46,16 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 |---|---|
 | `cargo test -p opspilot-core` | 15 passed |
 | `cargo test -p opspilot-agent` | 11 passed |
-| `cargo test -p opspilot-server` (incl. in-process API suite) | 22 passed |
+| `cargo test -p opspilot-server` (in-process API suites 1.0 and 2.0) | 30 passed (2.0; 22 in 1.0) |
 | `cargo test -p opspilot-cli` | 2 passed |
-| `cargo test -p opspilot-e2e` (real server, agent and CLI processes) | 1 passed (≈32 s) |
+| `cargo test -p opspilot-e2e` (real server, agent and CLI processes, incl. a procedure run) | 1 passed (≈40 s) |
 | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
 | `cargo fmt --all --check` | clean |
 | `cargo deny check` | advisories, bans, licenses, sources ok |
 | `web`: eslint, tsc | clean |
-| `web`: vitest | 12 passed (3 files) |
+| `web`: vitest | 13 passed (3 files) |
 | `web`: `npm audit --audit-level=high` | 0 vulnerabilities |
-| `web`: Playwright e2e (real server and agent, axe light and dark) | 1 passed (≈35 s); one colour-contrast flake fixed by measuring with reduced motion |
+| `web`: Playwright e2e (real server and agent, axe light and dark, incl. procedure run, alert → incident) | 1 passed (≈45 s) |
 
 CI on GitHub runs the same Rust suites on ubuntu-24.04 and windows-2025 (identical counts), the web suites, and
 builds and smoke-tests the container (non-root, health check).
@@ -62,7 +63,14 @@ builds and smoke-tests the container (non-root, health check).
 **Not yet verified:** macOS builds, systemd units and `install-agent.sh` on a real host, service control through
 sudo or a real Windows service. No performance measurements exist yet (NFR-3/NFR-4 are 4.0 work).
 
-## Failures and fixes (this release)
+## Failures and fixes (2.0)
+
+- The automations test waited one tick too long: `runs::tick` now advances runs after starting due automations.
+- A clap argument named `version` clashed with `--version`: renamed to `--at-version`.
+- The browser e2e matched two `logs.tail` links once a procedure run added one: `.first()`.
+- The 2.0 security review's seven findings: see Security findings.
+
+## Failures and fixes (1.0)
 
 Recorded in commit messages; notable ones:
 - Signed agent requests failed behind the nested router (`Uri` lacked `/agent/v1`). Fixed by signing over
@@ -77,13 +85,18 @@ Recorded in commit messages; notable ones:
 
 001 product position · 002 Rust single binaries · 003 SQLite state · 004 agent pull over HTTPS · 005 agent identity
 and signatures · 006 typed capabilities and agent policy · 007 dashboard stack · 008 metrics sampling
-(`docs/adr/INDEX.md`).
+· 009 procedures as recorded state machines · 010 resource graph and impact (`docs/adr/INDEX.md`).
 
 ## Security findings
 
 An independent security review (2026-12-27) confirmed six findings (one High, two Medium, one Medium-low, two
 Low); all are fixed in `b236fa9` with regression tests. Details: `docs/threat-model.md` § Security review (1.0). The threat model's residual risks are listed in `docs/threat-model.md` and
 `docs/security.md` § Known limits.
+
+An independent review of 2.0 (2026-12-27) confirmed seven findings (two High, two Medium, three Low), all fixed
+with tests (`authority_cannot_be_borrowed_or_doubled`, `runs_continue_after_a_restart`). Details:
+`docs/threat-model.md` § Security review (2.0). Plausible, documented as residual risks: emergency stop mid-run,
+server renames redirecting steps, alert pass under the database lock.
 
 ## Assumptions and deviations
 
@@ -100,4 +113,5 @@ Low); all are fixed in `b236fa9` with regression tests. Details: `docs/threat-mo
 
 ## Next action
 
-Start 2.0 (ROADMAP.md § 2.0): procedures and automation policy, then alerts, incidents and dependencies.
+Commit and push 2.0, wait for CI, tag v2.0.0, confirm the release on GitHub. Then update Logseq (Phases 4–6) and the
+SoT proposal, and start 3.0 (ROADMAP.md § 3.0).
