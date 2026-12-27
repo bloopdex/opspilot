@@ -207,6 +207,38 @@ test("an administrator enrolls a server and operates it from the dashboard", asy
   await page.goto("/automations");
   await axe(page, "automations");
 
+  // ---- 3.0: a notification channel (its URL never shown again), a maintenance window, reports, agent key rotation
+  await page.goto("/channels");
+  await page.getByRole("button", { name: "New channel" }).click();
+  await page.getByLabel("Name").fill("ops-hook");
+  await page.getByLabel("URL").fill("http://127.0.0.1:9/hook?token=never-shown");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.getByText("http://127.0.0.1:9/…")).toBeVisible();
+  await expect(page.getByText(/never-shown/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Test ops-hook" }).click();
+  await expect(page.getByRole("region", { name: "Delivery log" })).toBeVisible();
+  await axe(page, "channels");
+  await page.goto("/maintenance");
+  await page.getByRole("button", { name: "New window" }).click();
+  await page.getByLabel("Name").fill("patching");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.getByText("Active", { exact: true })).toBeVisible();
+  await axe(page, "maintenance");
+  await page.goto("/");
+  await expect(page.getByText("Maintenance patching")).toBeVisible();
+  await axe(page, "overview during maintenance");
+  await page.goto("/maintenance");
+  await page.getByRole("button", { name: "End now patching" }).click();
+  await expect(page.getByText("Ended", { exact: true })).toBeVisible();
+  await page.goto("/reports");
+  await expect(page.getByRole("heading", { name: "Availability" })).toBeVisible();
+  await axe(page, "reports");
+  await page.goto("/servers");
+  await page.getByRole("link", { name: "local-1" }).click();
+  await page.getByRole("button", { name: "Rotate agent key" }).click();
+  // The real agent picks the request up at its next heartbeat (15 s) and proves it holds the new key.
+  await expect(page.getByText("Agent key rotated")).toBeVisible({ timeout: 45_000 });
+
   // ---- executions history, audit, account with an API token
   await page.goto("/executions");
   await expect(page.getByRole("link", { name: /logs.tail source=app/ }).first()).toBeVisible();

@@ -84,7 +84,7 @@ function ProcedureEditor({ open, onClose, current }: { open: boolean; onClose: (
           hint={
             <>
               Each step: <code>name</code>, <code>server</code> (name), <code>action</code>, <code>params</code>; optional <code>when</code> (success, failure, always), <code>retries</code> (0–5),{" "}
-              <code>retry_delay_secs</code>, <code>timeout_secs</code>. Saving checks every step against the catalog and the servers.
+              <code>retry_delay_secs</code>, <code>timeout_secs</code>. Instead of server and action, a step can have <code>wait_for_check</code> (a check name): it waits until that check is up, for at most <code>timeout_secs</code> (default 300). Saving checks every step against the catalog, the servers and the checks.
             </>
           }
           error={syntax}
@@ -180,7 +180,7 @@ function PlanView({ plan }: { plan: Plan }) {
               <strong>
                 {s.step}. {s.name}
               </strong>{" "}
-              on {s.server} {s.class && <ClassBadge value={s.class} />} <span className="text-muted">— {s.would}</span>
+              {s.server ? `on ${s.server}` : ""} {s.class && <ClassBadge value={s.class} />} <span className="text-muted">— {s.would}</span>
             </p>
             {s.ok ? <p className="font-mono text-xs">{s.summary}</p> : <p className="text-bad">Cannot run: {s.error}</p>}
             <div className="mt-1">
@@ -258,7 +258,7 @@ export function ProcedureDetail() {
                   {i + 1}. {s.name}
                 </p>
                 <p className="font-mono text-xs">
-                  {s.action} on {s.server} {JSON.stringify(s.params)}
+                  {s.wait_for_check ? `wait for check ${s.wait_for_check} to be up` : `${s.action} on ${s.server} ${JSON.stringify(s.params)}`}
                 </p>
                 <p className="text-xs text-muted">
                   Runs {WHEN[s.when ?? "success"]}
@@ -475,7 +475,7 @@ export function RunDetail() {
                       {i + 1}. {s.name}
                     </p>
                     <p className="font-mono text-xs">
-                      {s.action} on {s.server}
+                      {s.wait_for_check ? `wait for check ${s.wait_for_check}` : `${s.action} on ${s.server}`}
                     </p>
                     {e && <p className="text-xs text-muted">{e.message}</p>}
                   </div>

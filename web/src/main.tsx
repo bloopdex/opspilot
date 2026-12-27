@@ -16,6 +16,9 @@ import { Audit, Settings, Users } from "./pages/Admin";
 import { ProcedureDetail, Procedures, RunDetail, Runs } from "./pages/Procedures";
 import { Approvals, IncidentDetail, Incidents } from "./pages/Incidents";
 import { Alerts, Automations, Resources } from "./pages/Alerts";
+import { Channels } from "./pages/Channels";
+import { Maintenance } from "./pages/Maintenance";
+import { Reports } from "./pages/Reports";
 import { NotFound } from "./pages/NotFound";
 
 const qc = new QueryClient({
@@ -54,6 +57,9 @@ createRoot(document.getElementById("root")!).render(
               <Route path="alerts" element={<Alerts />} />
               <Route path="resources" element={<Resources />} />
               <Route path="automations" element={<Automations />} />
+              <Route path="maintenance" element={<Maintenance />} />
+              <Route path="reports" element={<Reports />} />
+              <Route path="channels" element={<Channels />} />
               <Route path="users" element={<Users />} />
               <Route path="audit" element={<Audit />} />
               <Route path="settings" element={<Settings />} />

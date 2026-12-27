@@ -14,6 +14,73 @@ interface AdminUser {
   locked: boolean;
   created_at: string;
   active_sessions: number;
+  /** null: every server. A list (possibly empty): only servers in these groups (3.0). Admins are never limited. */
+  groups: number[] | null;
+}
+
+interface Group {
+  id: number;
+  name: string;
+}
+
+function ScopeEditor({ user, onClose }: { user: AdminUser; onClose: () => void }) {
+  const qc = useQueryClient();
+  const groups = useQuery({ queryKey: ["groups"], queryFn: () => get<{ items: Group[] }>("/groups") });
+  const [limited, setLimited] = useState(user.groups !== null);
+  const [picked, setPicked] = useState<number[]>(user.groups ?? []);
+  const save = useMutation({
+    mutationFn: () => patch(`/users/${user.id}`, { groups: limited ? picked : null }),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ["users"] });
+      onClose();
+    },
+  });
+  return (
+    <Modal
+      open
+      title={`Servers ${user.username} may see`}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="button" className="btn btn-primary" disabled={save.isPending} onClick={() => save.mutate()}>
+            Save
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <p className="text-sm text-muted">
+          A limited user sees and acts only on servers in the chosen groups: other servers, their executions and alerts are hidden, and procedures run only if every step is within the limit. Checks, incidents and resources stay
+          visible to everyone. Administrators are never limited.
+        </p>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="radio" name="scope" checked={!limited} onChange={() => setLimited(false)} /> Every server
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="radio" name="scope" checked={limited} onChange={() => setLimited(true)} /> Only servers in these groups
+        </label>
+        {limited && (
+          <fieldset className="ml-6">
+            <legend className="sr-only">Groups</legend>
+            {groups.data?.items.length ? (
+              groups.data.items.map((g) => (
+                <label key={g.id} className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={picked.includes(g.id)} onChange={(e) => setPicked(e.target.checked ? [...picked, g.id] : picked.filter((x) => x !== g.id))} />
+                  {g.name}
+                </label>
+              ))
+            ) : (
+              <p className="text-sm text-muted">No groups yet: with none chosen, this user sees no server.</p>
+            )}
+          </fieldset>
+        )}
+        <ErrorNote error={save.error} />
+      </div>
+    </Modal>
+  );
 }
 
 const ROLES: { value: Role; label: string }[] = [
@@ -28,7 +95,10 @@ export function Users() {
   const [creating, setCreating] = useState(false);
   const [resetting, setResetting] = useState<AdminUser | null>(null);
   const [disabling, setDisabling] = useState<AdminUser | null>(null);
+  const [scoping, setScoping] = useState<AdminUser | null>(null);
   const q = useQuery({ queryKey: ["users"], queryFn: () => get<{ items: AdminUser[] }>("/users") });
+  const groups = useQuery({ queryKey: ["groups"], queryFn: () => get<{ items: Group[] }>("/groups") });
+  const groupName = (id: number) => groups.data?.items.find((g) => g.id === id)?.name ?? `#${id}`;
   const change = useMutation({
     mutationFn: ({ id, ...body }: { id: number; role?: Role; disabled?: boolean; unlock?: boolean }) => patch<AdminUser>(`/users/${id}`, body),
     onSuccess: async () => {
@@ -59,6 +129,7 @@ export function Users() {
                   <th scope="col">User</th>
                   <th scope="col">Role</th>
                   <th scope="col">State</th>
+                  <th scope="col">Servers</th>
                   <th scope="col">Sessions</th>
                   <th scope="col">Created</th>
                   <th scope="col">
@@ -100,6 +171,16 @@ export function Users() {
                         )}
                         {u.must_change_password && <span className="badge bg-surface-2 text-muted">Must change password</span>}
                       </td>
+                      <td className="text-sm">
+                        {u.role === "admin" ? (
+                          "all"
+                        ) : (
+                          <button type="button" className="underline decoration-dotted" onClick={() => setScoping(u)}>
+                            {u.groups === null ? "all" : u.groups.length ? u.groups.map(groupName).join(", ") : "none"}
+                            <span className="sr-only"> — change the servers {u.username} may see</span>
+                          </button>
+                        )}
+                      </td>
                       <td className="tabular-nums">{u.active_sessions}</td>
                       <td>
                         <Time at={u.created_at} />
@@ -136,6 +217,7 @@ export function Users() {
         )}
       </Card>
       <NewUser open={creating} onClose={() => setCreating(false)} />
+      {scoping && <ScopeEditor user={scoping} onClose={() => setScoping(null)} />}
       <ResetPassword user={resetting} onClose={() => setResetting(null)} />
       <ConfirmDialog
         open={disabling !== null}
@@ -347,7 +429,36 @@ interface SystemInfo {
   control_plane_key: string;
 }
 
-type Policy = { required_role: Record<Class, Role>; approval: Record<Class, boolean> };
+type Policy = { required_role: Record<Class, Role>; approval: Record<Class, boolean>; min_agent_version: string | null };
+
+function MinAgentVersion({ current }: { current: string | null }) {
+  const qc = useQueryClient();
+  const [v, setV] = useState(current ?? "");
+  const save = useMutation({
+    mutationFn: () => put<Policy>("/system/policy", { min_agent_version: v.trim() }),
+    onSuccess: (p) => {
+      qc.setQueryData(["policy"], p);
+      void qc.invalidateQueries({ queryKey: ["servers"] });
+    },
+  });
+  return (
+    <form
+      className="flex flex-wrap items-end gap-2"
+      onSubmit={(e: FormEvent) => {
+        e.preventDefault();
+        save.mutate();
+      }}
+    >
+      <Field label="Minimum agent version" hint="major.minor.patch. Older agents are flagged on the overview and the servers page; they keep working. Empty: no minimum.">
+        {(id, d) => <input id={id} aria-describedby={d} className="input w-40 font-mono" value={v} onChange={(e) => setV(e.target.value)} placeholder="3.0.0" pattern="(\d+\.\d+\.\d+)?" />}
+      </Field>
+      <button type="submit" className="btn" disabled={save.isPending}>
+        Save
+      </button>
+      <ErrorNote error={save.error} />
+    </form>
+  );
+}
 
 function Row({ k, children }: { k: string; children: React.ReactNode }) {
   return (
@@ -457,6 +568,7 @@ export function Settings() {
           )}
           <ErrorNote error={setRole.error ?? setApproval.error} />
         </Card>
+        <Card title="Agents">{policy.data && <MinAgentVersion current={policy.data.min_agent_version} />}</Card>
         <Card title="Control plane">
           {!s ? (
             info.isLoading && <Loading rows={5} />

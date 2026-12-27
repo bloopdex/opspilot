@@ -1,6 +1,6 @@
 import { Link } from "react-router";
 import { useQuery } from "@tanstack/react-query";
-import { OctagonX, Server } from "lucide-react";
+import { Construction, OctagonX, Server } from "lucide-react";
 import { get, type Severity } from "../lib/api";
 import { Card, Empty, ErrorNote, Loading, PageHeader, SeverityBadge, Stat, StatusBadge, Time } from "../components/ui";
 
@@ -24,6 +24,7 @@ interface Overview {
   incidents: { id: number; title: string; severity: Severity; status: string; created_at: string }[];
   pending_approvals: number;
   running_runs: number;
+  maintenance: { id: number; name: string; covers: string; ends_at: string; block_automation: boolean }[];
 }
 
 function ExecList({ items, empty }: { items: ExecItem[]; empty: string }) {
@@ -67,6 +68,19 @@ export function Overview() {
               <span>
                 <strong>Emergency stop engaged.</strong> No execution is queued or dispatched. {o.emergency_stop}
               </span>
+            </div>
+          )}
+          {o.maintenance.length > 0 && (
+            <div role="status" className="flex gap-2 rounded-lg border border-warn/40 bg-warn-soft px-4 py-3 text-sm text-warn">
+              <Construction size={18} className="shrink-0" aria-hidden />
+              <ul>
+                {o.maintenance.map((m) => (
+                  <li key={m.id}>
+                    <strong>Maintenance {m.name}</strong> on {m.covers} until <Time at={m.ends_at} />: new alerts are held back
+                    {m.block_automation ? " and automations do not run" : ""}. <Link to="/maintenance">Windows</Link>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
           {total === 0 ? (

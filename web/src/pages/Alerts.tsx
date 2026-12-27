@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, Boxes, Loader2, Plus, Trash2, Zap } from "lucide-react";
-import { del, get, post, put, type Alert, type AlertRule, type Automation, type Check, type Class, type Page, type ProcedureSummary, type Resource, type Server, type Severity } from "../lib/api";
+import { del, get, post, put, type Alert, type AlertRule, type Automation, type Channel, type Check, type Class, type Page, type ProcedureSummary, type Resource, type Server, type Severity } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Card, ConfirmDialog, Empty, ErrorNote, Field, Loading, Modal, PageHeader, SeverityBadge, StatusBadge, Time } from "../components/ui";
 
@@ -20,9 +20,10 @@ type RuleForm = {
   severity: Severity;
   open_incident: boolean;
   enabled: boolean;
+  channels: number[];
 };
 
-const EMPTY: RuleForm = { name: "", kind: "metric", server_id: "", metric: "cpu", op: ">", threshold: "90", for_secs: "300", check_id: "", severity: "major", open_incident: false, enabled: true };
+const EMPTY: RuleForm = { name: "", kind: "metric", server_id: "", metric: "cpu", op: ">", threshold: "90", for_secs: "300", check_id: "", severity: "major", open_incident: false, enabled: true, channels: [] };
 
 function toForm(r: AlertRule): RuleForm {
   return {
@@ -37,6 +38,7 @@ function toForm(r: AlertRule): RuleForm {
     severity: r.severity,
     open_incident: r.open_incident,
     enabled: r.enabled,
+    channels: r.channels ?? [],
   };
 }
 
@@ -47,11 +49,12 @@ function describe(r: AlertRule): string {
   return `the agent on ${where} is offline`;
 }
 
-function RuleEditor({ rule, onClose }: { rule: AlertRule | "new"; onClose: () => void }) {
+export function RuleEditor({ rule, onClose }: { rule: AlertRule | "new"; onClose: () => void }) {
   const qc = useQueryClient();
   const [f, setF] = useState<RuleForm>(rule === "new" ? EMPTY : toForm(rule));
   const servers = useQuery({ queryKey: ["servers"], queryFn: () => get<{ items: Server[] }>("/servers") });
   const checks = useQuery({ queryKey: ["checks"], queryFn: () => get<{ items: Check[] }>("/checks") });
+  const channels = useQuery({ queryKey: ["channels"], queryFn: () => get<{ items: Channel[] }>("/channels") });
   const save = useMutation({
     mutationFn: () => {
       const body = {
@@ -66,6 +69,8 @@ function RuleEditor({ rule, onClose }: { rule: AlertRule | "new"; onClose: () =>
         severity: f.severity,
         open_incident: f.open_incident,
         enabled: f.enabled,
+        // Always sent: the server replaces the rule's channels with this list.
+        channels: f.channels,
       };
       return rule === "new" ? post<AlertRule>("/alert-rules", body) : put<AlertRule>(`/alert-rules/${rule.id}`, body);
     },
@@ -179,6 +184,25 @@ function RuleEditor({ rule, onClose }: { rule: AlertRule | "new"; onClose: () =>
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={f.open_incident} onChange={(e) => setF({ ...f, open_incident: e.target.checked })} /> Open an incident when it fires
         </label>
+        <fieldset>
+          <legend className="label">Notify</legend>
+          {channels.data?.items.length ? (
+            <div className="flex flex-wrap gap-4">
+              {channels.data.items.map((c) => (
+                <label key={c.id} className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={f.channels.includes(c.id)}
+                    onChange={(e) => setF({ ...f, channels: e.target.checked ? [...f.channels, c.id] : f.channels.filter((x) => x !== c.id) })}
+                  />
+                  {c.name} <span className="text-xs text-muted">({c.kind}, {c.min_severity} and above)</span>
+                </label>
+              ))}
+            </div>
+          ) : (
+            <p className="text-sm text-muted">No notification channels. An administrator adds them under Channels.</p>
+          )}
+        </fieldset>
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={f.enabled} onChange={(e) => setF({ ...f, enabled: e.target.checked })} /> Enabled
         </label>
@@ -507,13 +531,18 @@ export function Resources() {
 
 const CLASSES: Class[] = ["observe", "operate", "disruptive"];
 
+function when(a: Automation): string {
+  if (a.trigger === "alert") return `each time alert rule #${a.alert_rule_id} fires`;
+  return a.daily_at ? `daily at ${a.daily_at} UTC` : `every ${a.interval_minutes} min`;
+}
+
 export function Automations() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["automations"], queryFn: () => get<{ items: Automation[] }>("/automations") });
   const procedures = useQuery({ queryKey: ["procedures"], queryFn: () => get<{ items: ProcedureSummary[] }>("/procedures") });
   const rules = useQuery({ queryKey: ["alert-rules"], queryFn: () => get<{ items: AlertRule[] }>("/alert-rules") });
   const [adding, setAdding] = useState(false);
-  const [f, setF] = useState({ name: "", procedure_id: "", trigger: "schedule", interval_minutes: "60", alert_rule_id: "", allowed: ["observe"] as Class[], max: "4" });
+  const [f, setF] = useState({ name: "", procedure_id: "", trigger: "schedule", every: "interval", interval_minutes: "60", daily_at: "03:00", cooldown: "0", alert_rule_id: "", allowed: ["observe"] as Class[], max: "4" });
   const [enabling, setEnabling] = useState<Automation | null>(null);
   const refresh = () => void qc.invalidateQueries({ queryKey: ["automations"] });
   const create = useMutation({
@@ -522,7 +551,9 @@ export function Automations() {
         name: f.name,
         procedure_id: Number(f.procedure_id),
         trigger: f.trigger,
-        interval_minutes: f.trigger === "schedule" ? Number(f.interval_minutes) : undefined,
+        interval_minutes: f.trigger === "schedule" && f.every === "interval" ? Number(f.interval_minutes) : undefined,
+        daily_at: f.trigger === "schedule" && f.every === "daily" ? f.daily_at : undefined,
+        cooldown_minutes: Number(f.cooldown) || 0,
         alert_rule_id: f.trigger === "alert" ? Number(f.alert_rule_id) : undefined,
         allowed_classes: f.allowed,
         max_runs_per_hour: Number(f.max),
@@ -590,7 +621,15 @@ export function Automations() {
                         </p>
                       )}
                     </td>
-                    <td>{a.trigger === "schedule" ? `every ${a.interval_minutes} min` : `alert rule #${a.alert_rule_id}`}</td>
+                    <td>
+                      {when(a)}
+                      {a.cooldown_minutes > 0 && <p className="text-xs text-muted">{a.cooldown_minutes} min cooldown after a failure</p>}
+                      {a.cooldown_until && (
+                        <p className="text-xs text-warn">
+                          cooling down until <Time at={a.cooldown_until} />
+                        </p>
+                      )}
+                    </td>
                     <td>
                       {a.allowed_classes.join(", ")}; ≤ {a.max_runs_per_hour}/h
                     </td>
@@ -638,7 +677,7 @@ export function Automations() {
       >
         {enabling && (
           <p>
-            From now on, {enabling.trigger === "schedule" ? `every ${enabling.interval_minutes} minutes` : `each time alert rule #${enabling.alert_rule_id} fires`}, OpsPilot starts{" "}
+            From now on, {when(enabling)}, OpsPilot starts{" "}
             <strong>
               {enabling.procedure.name} v{enabling.version}
             </strong>{" "}
@@ -691,9 +730,25 @@ export function Automations() {
             )}
           </Field>
           {f.trigger === "schedule" ? (
-            <Field label="Every (minutes)" hint="5 to 10080 (a week).">
-              {(id, d) => <input id={id} aria-describedby={d} className="input" type="number" min={5} max={10080} value={f.interval_minutes} onChange={(e) => setF({ ...f, interval_minutes: e.target.value })} />}
-            </Field>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Schedule">
+                {(id) => (
+                  <select id={id} className="input" value={f.every} onChange={(e) => setF({ ...f, every: e.target.value })}>
+                    <option value="interval">Every so many minutes</option>
+                    <option value="daily">Daily at a time (UTC)</option>
+                  </select>
+                )}
+              </Field>
+              {f.every === "interval" ? (
+                <Field label="Every (minutes)" hint="5 to 10080 (a week).">
+                  {(id, d) => <input id={id} aria-describedby={d} className="input" type="number" min={5} max={10080} value={f.interval_minutes} onChange={(e) => setF({ ...f, interval_minutes: e.target.value })} />}
+                </Field>
+              ) : (
+                <Field label="At (UTC)" hint="HH:MM, every day.">
+                  {(id, d) => <input id={id} aria-describedby={d} className="input" type="time" value={f.daily_at} onChange={(e) => setF({ ...f, daily_at: e.target.value })} required />}
+                </Field>
+              )}
+            </div>
           ) : (
             <Field label="Alert rule">
               {(id) => (
@@ -720,6 +775,9 @@ export function Automations() {
             </div>
           </fieldset>
           <Field label="At most, runs per hour">{(id) => <input id={id} className="input" type="number" min={1} max={60} value={f.max} onChange={(e) => setF({ ...f, max: e.target.value })} />}</Field>
+          <Field label="Cooldown after a failed run (minutes)" hint="0 to 1440. While cooling down, the automation skips its turns instead of retrying.">
+            {(id, d) => <input id={id} aria-describedby={d} className="input" type="number" min={0} max={1440} value={f.cooldown} onChange={(e) => setF({ ...f, cooldown: e.target.value })} />}
+          </Field>
           <ErrorNote error={create.error} />
         </form>
       </Modal>

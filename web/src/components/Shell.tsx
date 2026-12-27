@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Navigate, NavLink, Outlet, useLocation } from "react-router";
-import { Activity, Bell, Boxes, LayoutDashboard, LogOut, Menu, Moon, Radar, ScrollText, Server, Settings, ShieldCheck, Siren, SquareTerminal, Sun, UserRound, Users, Workflow, X, Zap } from "lucide-react";
+import { Activity, Bell, Boxes, ChartColumn, Construction, LayoutDashboard, Megaphone, LogOut, Menu, Moon, Radar, ScrollText, Server, Settings, ShieldCheck, Siren, SquareTerminal, Sun, UserRound, Users, Workflow, X, Zap } from "lucide-react";
 import { useAuth } from "../lib/auth";
 import { currentTheme, setTheme, type Theme } from "../lib/theme";
 import type { Role } from "../lib/api";
@@ -15,9 +15,12 @@ const NAV: { to: string; label: string; Icon: typeof Server; role: Role; end?: b
   { to: "/alerts", label: "Alerts", Icon: Bell, role: "viewer" },
   { to: "/checks", label: "Checks", Icon: Activity, role: "viewer" },
   { to: "/resources", label: "Resources", Icon: Boxes, role: "viewer" },
+  { to: "/maintenance", label: "Maintenance", Icon: Construction, role: "viewer" },
+  { to: "/reports", label: "Reports", Icon: ChartColumn, role: "viewer" },
 ];
 const ADMIN: typeof NAV = [
   { to: "/automations", label: "Automations", Icon: Zap, role: "admin" },
+  { to: "/channels", label: "Channels", Icon: Megaphone, role: "admin" },
   { to: "/users", label: "Users", Icon: Users, role: "admin" },
   { to: "/audit", label: "Audit log", Icon: ScrollText, role: "admin" },
   { to: "/settings", label: "Settings", Icon: Settings, role: "admin" },

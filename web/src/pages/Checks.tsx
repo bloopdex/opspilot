@@ -81,7 +81,7 @@ export function Checks() {
 function NewCheck({ open, onClose }: { open: boolean; onClose: () => void }) {
   const qc = useQueryClient();
   const nav = useNavigate();
-  const [f, setF] = useState({ name: "", kind: "http", target: "", expect_status: "", body_contains: "", interval_secs: "60", timeout_secs: "10" });
+  const [f, setF] = useState({ name: "", kind: "http", target: "", expect_status: "", body_contains: "", interval_secs: "60", timeout_secs: "10", cert_warn_days: "" });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const m = useMutation({
     mutationFn: () =>
@@ -93,6 +93,7 @@ function NewCheck({ open, onClose }: { open: boolean; onClose: () => void }) {
         body_contains: f.kind === "http" && f.body_contains ? f.body_contains : undefined,
         interval_secs: Number(f.interval_secs),
         timeout_secs: Number(f.timeout_secs),
+        cert_warn_days: f.kind === "http" && f.target.startsWith("https://") && f.cert_warn_days ? Number(f.cert_warn_days) : undefined,
       }),
     onSuccess: (c) => {
       void qc.invalidateQueries({ queryKey: ["checks"] });
@@ -142,6 +143,11 @@ function NewCheck({ open, onClose }: { open: boolean; onClose: () => void }) {
               {(id, d) => <input id={id} aria-describedby={d} className="input" type="number" min={100} max={599} value={f.expect_status} onChange={set("expect_status")} />}
             </Field>
             <Field label="Body contains (optional)">{(id) => <input id={id} className="input" value={f.body_contains} onChange={set("body_contains")} maxLength={200} />}</Field>
+            {f.target.startsWith("https://") && (
+              <Field label="Certificate warning (days, optional)" hint="Down when the certificate expires within this many days (1–365).">
+                {(id, d) => <input id={id} aria-describedby={d} className="input" type="number" min={1} max={365} value={f.cert_warn_days} onChange={set("cert_warn_days")} />}
+              </Field>
+            )}
           </div>
         )}
         <div className="grid gap-4 sm:grid-cols-2">
@@ -229,6 +235,7 @@ export function CheckDetail() {
                 ["Every", `${k.interval_secs} s (timeout ${k.timeout_secs} s)`],
                 ["Expected", k.kind === "http" ? `${k.expect_status ?? "2xx/3xx"}${k.body_contains ? `, body contains "${k.body_contains}"` : ""}` : "connection accepted"],
                 ["Availability", pct(r.data?.availability_pct)],
+                ["Certificate expires", k.cert_warn_days ? <span key="c">{k.cert_expires_at ? <Time at={k.cert_expires_at} /> : "not seen yet"} (warns {k.cert_warn_days} days ahead)</span> : "not watched"],
               ] as const
             ).map(([label, v]) => (
               <div key={label} className="flex justify-between gap-4">

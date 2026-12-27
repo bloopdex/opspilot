@@ -756,7 +756,8 @@ fn automation_row(r: &rusqlite::Row) -> rusqlite::Result<J> {
         "last_result": r.get::<_, Option<String>>(14)?, "created_by": r.get::<_, String>(15)?,
         "created_at": iso(r.get(16)?), "updated_at": iso(r.get(17)?),
         "daily_at": r.get::<_, Option<String>>(18)?, "cooldown_minutes": r.get::<_, i64>(19)?,
-        "cooldown_until": iso_opt(r.get(20)?),
+        // Only while it lasts.
+        "cooldown_until": iso_opt(r.get::<_, Option<i64>>(20)?.filter(|t| *t > store::now())),
     }))
 }
 

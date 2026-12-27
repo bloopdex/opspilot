@@ -67,6 +67,7 @@ export function Servers() {
                     </td>
                     <td>
                       <StatusBadge status={s.agent.status} />
+                      {s.agent.outdated && <span className="badge ml-1 bg-warn-soft text-warn">outdated</span>}
                     </td>
                     <td className="text-sm text-muted">{s.agent.hostname ? `${s.agent.hostname} · ${s.agent.os ?? ""}` : "—"}</td>
                     <td className="tabular-nums">{pct(s.metrics?.cpu_pct)}</td>
@@ -164,6 +165,7 @@ export function ServerDetail() {
       void refresh();
     },
   });
+  const rotate = useMutation({ mutationFn: () => post(`/servers/${id}/rotate-key`), onSuccess: () => void refresh() });
   const remove = useMutation({
     mutationFn: () => del(`/servers/${id}`, { confirm: s.data?.name }),
     onSuccess: () => {
@@ -196,6 +198,11 @@ export function ServerDetail() {
               </button>
             )}
             {can("admin") && active && (
+              <button type="button" className="btn" onClick={() => rotate.mutate()} disabled={rotate.isPending || a.key_rotation_requested_at !== null}>
+                {a.key_rotation_requested_at ? "Key rotation pending" : "Rotate agent key"}
+              </button>
+            )}
+            {can("admin") && active && (
               <button type="button" className="btn" onClick={() => setRevoking(true)}>
                 Revoke agent…
               </button>
@@ -208,7 +215,12 @@ export function ServerDetail() {
           </>
         }
       />
-      <ErrorNote error={mkEnroll.error} />
+      <ErrorNote error={mkEnroll.error ?? rotate.error} />
+      {a.outdated && (
+        <p role="status" className="mb-4 rounded-lg bg-warn-soft px-3 py-2 text-sm text-warn">
+          This agent ({a.version ?? "unknown version"}) is older than the minimum version set in Settings. It keeps working; upgrade it when you can.
+        </p>
+      )}
       <div className="space-y-6">
         {a.status === "not_enrolled" && (
           <Card title="No agent yet">
@@ -227,6 +239,7 @@ export function ServerDetail() {
                   ["Kernel", a.kernel],
                   ["Architecture", a.arch],
                   ["Agent version", a.version && `${a.version} (protocol ${a.protocol})`],
+                  ["Agent key rotated", a.key_rotated_at && new Date(a.key_rotated_at).toLocaleString()],
                   ["Uptime", m ? duration(m.uptime_secs) : null],
                   ["Processes", m?.process_count],
                   ["Load (1, 5, 15 min)", m && `${m.load1.toFixed(2)}, ${m.load5.toFixed(2)}, ${m.load15.toFixed(2)}`],

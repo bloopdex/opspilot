@@ -63,6 +63,11 @@ const STATUS: Record<string, { label: string; cls: string; Icon: typeof CheckCir
   resolved: { label: "Resolved", cls: "bg-ok-soft text-ok", Icon: CheckCircle2 },
   open: { label: "Open", cls: "bg-bad-soft text-bad", Icon: AlertTriangle },
   acknowledged: { label: "Acknowledged", cls: "bg-warn-soft text-warn", Icon: Clock },
+  // notifications and maintenance windows (3.0)
+  sent: { label: "Sent", cls: "bg-ok-soft text-ok", Icon: CheckCircle2 },
+  active: { label: "Active", cls: "bg-warn-soft text-warn", Icon: Clock },
+  scheduled: { label: "Scheduled", cls: "bg-surface-2 text-muted", Icon: Clock },
+  ended: { label: "Ended", cls: "bg-surface-2 text-muted", Icon: CircleDashed },
 };
 
 /** A status as icon + text (never color alone). */

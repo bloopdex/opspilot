@@ -151,6 +151,10 @@ export interface Server {
     protocol: number | null;
     enrolled_at: string | null;
     revoked_at: string | null;
+    /** Older than the minimum agent version in the execution policy (3.0). */
+    outdated: boolean;
+    key_rotation_requested_at: string | null;
+    key_rotated_at: string | null;
   };
   metrics: MetricSample | null;
   failed_services: number;
@@ -236,6 +240,8 @@ export interface Check {
   last_error: string | null;
   consecutive_failures: number;
   created_at: string;
+  cert_warn_days: number | null;
+  cert_expires_at: string | null;
 }
 
 // ------------------------------------------------------------------------------------------------ 2.0
@@ -254,6 +260,8 @@ export interface Step {
   name: string;
   server: string;
   action: string;
+  /** Instead of an action: wait until this check is up (3.0). */
+  wait_for_check?: string;
   params: Record<string, unknown>;
   when: When;
   retries: number;
@@ -370,6 +378,10 @@ export interface Automation {
   version: number;
   trigger: "schedule" | "alert";
   interval_minutes: number | null;
+  daily_at: string | null;
+  cooldown_minutes: number;
+  /** Set only while a cooldown lasts. */
+  cooldown_until: string | null;
   alert_rule_id: number | null;
   allowed_classes: Class[];
   max_runs_per_hour: number;
@@ -396,6 +408,7 @@ export interface AlertRule {
   open_incident: boolean;
   enabled: boolean;
   firing: number;
+  channels: number[];
 }
 
 export interface Alert {
@@ -440,4 +453,58 @@ export interface Resource {
   description: string;
   dependents: number;
   depends_on: { id: number; name: string; source: string; note: string }[];
+}
+
+// ------------------------------------------------------------------------------------------------ 3.0
+
+export type ChannelKind = "webhook" | "slack" | "discord" | "ntfy";
+
+export interface Channel {
+  id: number;
+  name: string;
+  kind: ChannelKind;
+  /** scheme://host/… — the full URL is a secret and is never sent back. */
+  url_hint: string;
+  min_severity: Severity;
+  enabled: boolean;
+  created_by: string;
+  created_at: string;
+  rules: number;
+  last_sent_at: string | null;
+  failed_last_day: number;
+}
+
+export interface Notification {
+  id: number;
+  channel: string;
+  alert_id: number | null;
+  event: "firing" | "resolved" | "test";
+  status: "pending" | "sent" | "failed";
+  attempts: number;
+  error: string | null;
+  created_at: string;
+  sent_at: string | null;
+}
+
+export interface Maintenance {
+  id: number;
+  name: string;
+  server: { id: number; name: string | null } | null;
+  group: { id: number; name: string | null } | null;
+  starts_at: string;
+  ends_at: string;
+  block_automation: boolean;
+  reason: string;
+  created_by: string;
+  state: "scheduled" | "active" | "ended";
+}
+
+export interface Report {
+  from: string;
+  to: string;
+  days: number;
+  availability: { check: { id: number; name: string }; samples: number; ok: number; percent: number | null }[];
+  executions: { total: number; by_status: Record<string, number>; by_class: Record<string, number> };
+  runs: { total: number; by_status: Record<string, number> };
+  incidents: { opened: number; resolved: number; mtta_secs: number | null; mttr_secs: number | null };
 }
