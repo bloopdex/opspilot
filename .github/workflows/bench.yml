@@ -1,0 +1,20 @@
+# Performance baselines on hosted runners (docs/performance.md), by hand. Shared virtual machines: compare a run
+# with runs on the same runner image only, never with the numbers measured on other machines.
+name: bench
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  bench:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release --workspace --locked
+      - run: cargo test --release --locked -p opspilot-e2e --test load -- --ignored --nocapture --test-threads 1

@@ -119,7 +119,8 @@ sudo -u opspilot /usr/local/bin/opspilot-agent enroll --url "$url" --token "$eto
 sudo systemctl enable --now opspilot-agent
 wait_for "the agent online" agent_online
 cli exec host-1 system.info >/dev/null
-cli checks add control-plane --tcp 127.0.0.1:8080 --interval 10 >/dev/null
+# 4.0.0 defaults the timeout to 10 s, so its shortest interval with that default is 15 s (4.1 accepts 10).
+cli checks add control-plane --tcp 127.0.0.1:8080 --interval 15 >/dev/null
 wait_for "the check up" check_up
 expect "agent data directory" "$(mode_owner /var/lib/opspilot)" "700 opspilot"
 
