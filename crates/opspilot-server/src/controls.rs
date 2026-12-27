@@ -1,4 +1,5 @@
-//! Control-plane execution controls: the emergency stop and the class → role policy (FR-31, FR-33). Both live in the
+//! Control-plane execution controls: the emergency stop, the class → role policy and the class → approval policy
+//! (FR-31, FR-33, FR-34). Both live in the
 //! `meta` table so they survive restarts and are changed only through audited admin endpoints.
 
 use crate::api::Role;
@@ -42,6 +43,19 @@ pub fn set_required_role(db: &Connection, c: Class, r: Role) -> Result<(), Strin
         return Err("viewers can never execute actions; the minimum is operator".into());
     }
     store::set_meta(db, &key(c), Some(r.as_str())).map_err(|e| e.to_string())
+}
+
+/// Whether actions of this class need a second person's approval (off by default).
+pub fn approval_required(db: &Connection, c: Class) -> rusqlite::Result<bool> {
+    Ok(store::meta(db, &format!("policy.approval.{}", c.as_str()))?.as_deref() == Some("1"))
+}
+
+pub fn set_approval_required(db: &Connection, c: Class, on: bool) -> rusqlite::Result<()> {
+    store::set_meta(
+        db,
+        &format!("policy.approval.{}", c.as_str()),
+        on.then_some("1"),
+    )
 }
 
 #[cfg(test)]

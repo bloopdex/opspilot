@@ -331,6 +331,36 @@ fn control_plane_agent_and_cli_end_to_end() {
     );
     assert_eq!(code, 0, "{out}{err}");
 
+    // A procedure, saved from a file and run by the server's own engine through the real agent.
+    let proc_file = tmp.path().join("check.json");
+    std::fs::write(
+        &proc_file,
+        json!({"name": "check-local", "steps": [
+            {"name": "tail", "server": "local-1", "action": "logs.tail", "params": {"source": "app", "lines": 1}},
+            {"name": "git", "server": "local-1", "action": "command.run", "params": {"name": "git-version"}},
+            {"name": "on failure", "server": "local-1", "action": "system.info", "when": "failure"}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let p = proc_file.to_str().unwrap();
+    let (code, out, err) = cli(&cfg, &["procedures", "apply", p], None);
+    assert_eq!(code, 0, "{out}{err}");
+    let (code, out, err) = cli(
+        &cfg,
+        &["procedures", "run", "check-local", "--dry-run"],
+        None,
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("only if an earlier step failed"), "{out}");
+    let (code, out, err) = cli(&cfg, &["procedures", "run", "check-local"], None);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("on failure: skipped because no earlier step failed")
+            && out.contains("run succeeded"),
+        "{out}"
+    );
+
     // Revocation: the agent is cut off and exits with code 3.
     let (s, _) = http.call(
         "POST",

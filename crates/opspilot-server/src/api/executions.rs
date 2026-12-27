@@ -6,14 +6,14 @@
 use super::{ApiError, ApiResult, Auth, Body, Page, Q, Role, Shared, paged};
 use crate::engine::{self, QUEUE_TTL_SECS};
 use crate::store::{self, Audit, audit, iso, iso_opt};
-use crate::{controls, crypto};
+use crate::{controls, crypto, graph};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use opspilot_core::actions::{self, CATALOG, Class, Kind};
 use opspilot_core::protocol::Capabilities;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value as J, json};
 
@@ -23,6 +23,7 @@ pub fn routes() -> Router<Shared> {
         .route("/executions", get(list).post(request))
         .route("/executions/{id}", get(get_one))
         .route("/executions/{id}/cancel", post(cancel))
+        .route("/impact", get(impact))
 }
 
 async fn list_actions(_a: Auth) -> Json<J> {
@@ -51,6 +52,7 @@ struct ExecReq {
     reason: Option<String>,
     /// For disruptive actions: the server's name, typed by the operator.
     confirm: Option<String>,
+    incident_id: Option<i64>,
 }
 
 /// The class a request has on this server: catalog class, or the agent-declared class of a named command.
@@ -101,25 +103,51 @@ pub fn advertised(
     Ok(())
 }
 
+/// How a request was authorized.
+pub enum Authorized<'a> {
+    /// A signed-in user, now: the class → role policy, a typed confirmation for disruptive actions, then the
+    /// approval policy.
+    User {
+        role: Role,
+        confirm: Option<&'a str>,
+    },
+    /// Authorized earlier, with the explanation: a procedure run that was started, an approval that was granted. The
+    /// catalog, the server's agent and the emergency stop are checked again now.
+    Earlier(String),
+}
+
 pub struct NewExecution<'a> {
     pub server_id: i64,
     pub action: &'a str,
     pub params: &'a J,
     pub requested_by: &'a str,
-    pub role: Option<Role>,
+    pub auth: Authorized<'a>,
+    /// Why this is being done (shown in history and audit).
     pub reason: Option<&'a str>,
-    pub confirm: Option<&'a str>,
+    pub run_id: Option<i64>,
+    pub incident_id: Option<i64>,
 }
 
-/// Validates, decides and queues an execution. Used by the API and (from v2) by procedures and automation.
-pub fn enqueue(s: &Shared, n: NewExecution) -> ApiResult<i64> {
-    let (action, params) =
-        actions::validate(n.action, n.params).map_err(ApiError::unprocessable)?;
-    let db = s.db();
+/// A request checked against the catalog, the server and its agent: everything except the caller's authority.
+pub struct Planned {
+    pub action: &'static actions::Action,
+    pub params: serde_json::Map<String, J>,
+    pub class: Class,
+    pub server_name: String,
+    pub agent_id: String,
+    pub timeout_secs: u64,
+    pub summary: String,
+    /// Resources the request may affect (empty for observe actions).
+    pub impact: Vec<J>,
+    pub offline: bool,
+}
+
+pub fn plan(db: &Connection, server_id: i64, action: &str, params: &J) -> ApiResult<Planned> {
+    let (action, params) = actions::validate(action, params).map_err(ApiError::unprocessable)?;
     let row = db
         .query_row(
             "SELECT name, agent_id, revoked_at, capabilities, last_seen FROM servers WHERE id = ?1",
-            [n.server_id],
+            [server_id],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -149,6 +177,62 @@ pub fn enqueue(s: &Shared, n: NewExecution) -> ApiResult<i64> {
         .map_err(|e| ApiError::new(StatusCode::CONFLICT, "not_allowed_by_agent", e))?;
     let class = effective_class(action, &params, &caps)
         .map_err(|e| ApiError::new(StatusCode::CONFLICT, "not_allowed_by_agent", e))?;
+    let timeout_secs = if action.name == "command.run" {
+        let name = params.get("name").and_then(J::as_str).unwrap_or("");
+        caps.commands
+            .iter()
+            .find(|c| c.name == name)
+            .map_or(action.timeout_secs, |c| c.timeout_secs.clamp(1, 600))
+    } else {
+        action.timeout_secs
+    };
+    let impact = if class == Class::Observe {
+        vec![]
+    } else {
+        graph::impact(db, server_id, graph::unit_of(action.name, &params))?
+    };
+    Ok(Planned {
+        summary: actions::describe(action.name, &params),
+        action,
+        params,
+        class,
+        server_name,
+        agent_id,
+        timeout_secs,
+        impact,
+        offline: last_seen.is_none_or(|t| store::now() - t >= engine::OFFLINE_SECS),
+    })
+}
+
+/// The result of a request: queued, or held for a second person's approval.
+pub enum Enqueued {
+    Queued(i64),
+    Held(i64),
+}
+
+/// An approval request expires after this long; nothing runs from an expired one.
+pub const APPROVAL_TTL_SECS: i64 = 3600;
+
+pub fn incident_exists(db: &Connection, id: Option<i64>) -> ApiResult<()> {
+    match id {
+        Some(i)
+            if !db.query_row(
+                "SELECT EXISTS (SELECT 1 FROM incidents WHERE id = ?1)",
+                [i],
+                |r| r.get(0),
+            )? =>
+        {
+            Err(ApiError::not_found("incident"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Validates, decides and queues an execution (or holds it for approval). Used by the API, procedure runs and
+/// granted approvals.
+pub fn enqueue(s: &Shared, n: NewExecution) -> ApiResult<Enqueued> {
+    let db = s.db();
+    let p = plan(&db, n.server_id, n.action, n.params)?;
     if let Some(stop) = controls::emergency_stop(&db)? {
         return Err(ApiError::new(
             StatusCode::LOCKED,
@@ -156,14 +240,16 @@ pub fn enqueue(s: &Shared, n: NewExecution) -> ApiResult<i64> {
             format!("execution is halted by the emergency stop ({stop})"),
         ));
     }
-    let required = controls::required_role(&db, class)?;
-    let mut why = vec![format!("{} action", class.as_str())];
-    match n.role {
-        Some(role) => {
-            if role < required {
+    incident_exists(&db, n.incident_id)?;
+    let required = controls::required_role(&db, p.class)?;
+    let mut why = vec![format!("{} action", p.class.as_str())];
+    let mut hold = false;
+    match &n.auth {
+        Authorized::User { role, confirm } => {
+            if *role < required {
                 return Err(ApiError::forbidden(format!(
                     "{} actions need the {} role (yours: {}); an admin can change this under Settings → Policy",
-                    class.as_str(),
+                    p.class.as_str(),
                     required.as_str(),
                     role.as_str()
                 )));
@@ -173,76 +259,142 @@ pub fn enqueue(s: &Shared, n: NewExecution) -> ApiResult<i64> {
                 role.as_str(),
                 required.as_str()
             ));
+            if p.class == Class::Disruptive {
+                if *confirm != Some(p.server_name.as_str()) {
+                    return Err(ApiError::confirmation(&p.server_name));
+                }
+                why.push("confirmed by typing the server name".into());
+            }
+            hold = controls::approval_required(&db, p.class)?;
         }
-        None => why.push("requested by an automation policy".into()),
+        Authorized::Earlier(e) => why.push(e.clone()),
     }
-    if class == Class::Disruptive && n.role.is_some() {
-        if n.confirm != Some(server_name.as_str()) {
-            return Err(ApiError::confirmation(&server_name));
-        }
-        why.push("confirmed by typing the server name".into());
+    if let Some(i) = graph::summary(&p.impact) {
+        why.push(i);
     }
     let reason = n
         .reason
         .map(str::trim)
         .filter(|r| !r.is_empty())
         .map(|r| r.chars().take(500).collect::<String>());
-    let timeout = if action.name == "command.run" {
-        let name = params.get("name").and_then(J::as_str).unwrap_or("");
-        caps.commands
-            .iter()
-            .find(|c| c.name == name)
-            .map_or(action.timeout_secs, |c| c.timeout_secs.clamp(1, 600))
-    } else {
-        action.timeout_secs
-    };
     let now = store::now();
+    if hold {
+        let request = json!({
+            "server_id": n.server_id, "action": p.action.name, "params": J::Object(p.params.clone()),
+            "reason": reason, "incident_id": n.incident_id, "decision": why.join("; "),
+        });
+        db.execute(
+            "INSERT INTO approvals (kind, request, class, summary, requested_by, required_role, status, created_at, expires_at)
+             VALUES ('execution', ?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7)",
+            params![
+                request.to_string(),
+                p.class.as_str(),
+                format!("{} on {}", p.summary, p.server_name),
+                n.requested_by,
+                required.as_str(),
+                now,
+                now + APPROVAL_TTL_SECS
+            ],
+        )?;
+        let id = db.last_insert_rowid();
+        audit(
+            &db,
+            Audit {
+                actor: Some(n.requested_by),
+                action: "approval_request",
+                target: Some(format!("server {}", p.server_name)),
+                outcome: "pending",
+                ip: None,
+                detail: Some(format!(
+                    "{} — needs a second person ({} or above)",
+                    p.summary,
+                    required.as_str()
+                )),
+            },
+        );
+        return Ok(Enqueued::Held(id));
+    }
     let job_id = format!("job_{}", opspilot_core::hex(&crypto::random_bytes::<16>()));
-    let summary = actions::describe(action.name, &params);
     let decision = format!("allowed: {}", why.join("; "));
     db.execute(
         "INSERT INTO executions (job_id, server_id, server_name, agent_id, action, params, class, summary, status, requested_by,
-             reason, decision, timeout_secs, created_at, expires_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'queued', ?9, ?10, ?11, ?12, ?13, ?14)",
+             reason, decision, timeout_secs, created_at, expires_at, run_id, incident_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'queued', ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             job_id,
             n.server_id,
-            server_name,
-            agent_id,
-            action.name,
-            J::Object(params).to_string(),
-            class.as_str(),
-            summary,
+            p.server_name,
+            p.agent_id,
+            p.action.name,
+            J::Object(p.params).to_string(),
+            p.class.as_str(),
+            p.summary,
             n.requested_by,
             reason,
             decision,
-            timeout as i64,
+            p.timeout_secs as i64,
             now,
-            now + QUEUE_TTL_SECS
+            now + QUEUE_TTL_SECS,
+            n.run_id,
+            n.incident_id
         ],
     )?;
     let id = db.last_insert_rowid();
-    if class != Class::Observe {
+    if let Some(inc) = n.incident_id {
+        store::incident_event(
+            &db,
+            inc,
+            Some(n.requested_by),
+            "execution",
+            &format!("execution #{id}: {} on {}", p.summary, p.server_name),
+            Some(id),
+        );
+    }
+    if p.class != Class::Observe {
         audit(
             &db,
             Audit {
                 actor: Some(n.requested_by),
                 action: "execution_request",
-                target: Some(format!("server {server_name}")),
+                target: Some(format!("server {}", p.server_name)),
                 outcome: "queued",
                 ip: None,
-                detail: Some(format!("{summary} — {decision}")),
+                detail: Some(format!("{} — {decision}", p.summary)),
             },
         );
     }
     drop(db);
-    if last_seen.is_none_or(|t| now - t >= engine::OFFLINE_SECS) {
+    if p.offline {
         eprintln!(
-            "opspilot-server: job {job_id} queued for offline agent {agent_id}; it expires in {QUEUE_TTL_SECS} s"
+            "opspilot-server: job {job_id} queued for offline agent {}; it expires in {QUEUE_TTL_SECS} s",
+            p.agent_id
         );
     }
-    s.dispatch.wake(&agent_id);
-    Ok(id)
+    s.dispatch.wake(&p.agent_id);
+    Ok(Enqueued::Queued(id))
+}
+
+#[derive(Deserialize)]
+struct ImpactQ {
+    server_id: i64,
+    action: String,
+    unit: Option<String>,
+}
+
+/// What an action on a server may affect, before it is requested (the dashboard shows it before confirmation).
+async fn impact(State(s): State<Shared>, _a: Auth, Q(q): Q<ImpactQ>) -> ApiResult<Json<J>> {
+    let db = s.db();
+    let unit = q
+        .unit
+        .as_deref()
+        .filter(|_| q.action.starts_with("service."));
+    let class = CATALOG.iter().find(|a| a.name == q.action).map(|a| a.class);
+    let items = if class == Some(Class::Observe) {
+        vec![]
+    } else {
+        graph::impact(&db, q.server_id, unit)?
+    };
+    Ok(Json(json!({ "items": items })))
 }
 
 async fn request(
@@ -254,16 +406,20 @@ async fn request(
     if !s.allow("execute", &a.username, 60, 60) {
         return Err(ApiError::rate_limited());
     }
-    let id = enqueue(
+    let out = enqueue(
         &s,
         NewExecution {
             server_id: r.server_id,
             action: &r.action,
             params: &r.params,
             requested_by: &a.username,
-            role: Some(a.role),
+            auth: Authorized::User {
+                role: a.role,
+                confirm: r.confirm.as_deref(),
+            },
             reason: r.reason.as_deref(),
-            confirm: r.confirm.as_deref(),
+            run_id: None,
+            incident_id: r.incident_id,
         },
     )
     .inspect_err(|e| {
@@ -281,11 +437,18 @@ async fn request(
             );
         }
     })?;
-    Ok((StatusCode::CREATED, Json(load(&s.db(), id)?)))
+    match out {
+        Enqueued::Queued(id) => Ok((StatusCode::CREATED, Json(load(&s.db(), id)?))),
+        Enqueued::Held(id) => Ok((
+            StatusCode::ACCEPTED,
+            Json(json!({ "approval": super::procedures::load_approval(&s.db(), id)? })),
+        )),
+    }
 }
 
 const COLS: &str = "id, job_id, server_id, server_name, action, params, class, summary, status, requested_by, reason, decision,
-    timeout_secs, created_at, dispatched_at, started_at, finished_at, exit_code, error, truncated, cancelled_by, expires_at";
+    timeout_secs, created_at, dispatched_at, started_at, finished_at, exit_code, error, truncated, cancelled_by, expires_at,
+    run_id, incident_id";
 
 fn row_json(r: &rusqlite::Row, full: bool) -> rusqlite::Result<J> {
     let created: i64 = r.get(13)?;
@@ -301,14 +464,14 @@ fn row_json(r: &rusqlite::Row, full: bool) -> rusqlite::Result<J> {
         "created_at": iso(created), "dispatched_at": iso_opt(r.get(14)?), "started_at": iso_opt(started),
         "finished_at": iso_opt(finished), "exit_code": r.get::<_, Option<i32>>(17)?, "error": r.get::<_, Option<String>>(18)?,
         "truncated": r.get::<_, bool>(19)?, "cancelled_by": r.get::<_, Option<String>>(20)?,
-        "expires_at": iso(r.get(21)?),
+        "expires_at": iso(r.get(21)?), "run_id": r.get::<_, Option<i64>>(22)?, "incident_id": r.get::<_, Option<i64>>(23)?,
         "duration_ms": match (started, finished) { (Some(a), Some(b)) => Some((b - a) * 1000), _ => None },
     });
     if full {
-        v["stdout"] = J::from(r.get::<_, Option<String>>(22)?);
-        v["stderr"] = J::from(r.get::<_, Option<String>>(23)?);
+        v["stdout"] = J::from(r.get::<_, Option<String>>(24)?);
+        v["stderr"] = J::from(r.get::<_, Option<String>>(25)?);
         v["data"] = r
-            .get::<_, Option<String>>(24)?
+            .get::<_, Option<String>>(26)?
             .and_then(|d| serde_json::from_str(&d).ok())
             .unwrap_or(J::Null);
     }

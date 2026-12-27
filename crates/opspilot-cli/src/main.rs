@@ -67,8 +67,126 @@ enum Cmd {
     /// HTTP and TCP checks.
     #[command(subcommand)]
     Checks(ChecksCmd),
+    /// Multi-step procedures: list, show, create or update from a file, run.
+    #[command(subcommand)]
+    Procedures(ProceduresCmd),
+    /// Procedure runs.
+    #[command(subcommand)]
+    Runs(RunsCmd),
+    /// Requests waiting for a second person's approval.
+    #[command(subcommand)]
+    Approvals(ApprovalsCmd),
+    /// Incidents and their timelines.
+    #[command(subcommand)]
+    Incidents(IncidentsCmd),
+    /// Firing alerts (--all for the history).
+    Alerts {
+        #[arg(long)]
+        all: bool,
+    },
     /// Show the stored configuration.
     Config,
+}
+
+#[derive(Subcommand)]
+enum ProceduresCmd {
+    List,
+    /// One procedure (name or id) with its steps.
+    Show {
+        procedure: String,
+        /// Show an earlier version.
+        #[arg(long, value_name = "N")]
+        at_version: Option<i64>,
+    },
+    /// Create a procedure from a JSON file, or save a new version if one with its name exists (admin).
+    Apply {
+        file: PathBuf,
+    },
+    /// Start a run and follow it until it finishes.
+    Run {
+        procedure: String,
+        /// Show what would run, and whether it can start, without running anything.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        reason: Option<String>,
+        /// For procedures with disruptive steps: the procedure name, typed again.
+        #[arg(long)]
+        confirm: Option<String>,
+        /// Link the run to an incident.
+        #[arg(long)]
+        incident: Option<i64>,
+        #[arg(long)]
+        no_wait: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum RunsCmd {
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
+    /// A run with its events.
+    Show {
+        id: i64,
+    },
+    Cancel {
+        id: i64,
+    },
+}
+
+#[derive(Subcommand)]
+enum ApprovalsCmd {
+    /// Pending requests (--all for every request).
+    List {
+        #[arg(long)]
+        all: bool,
+    },
+    Approve {
+        id: i64,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    Reject {
+        id: i64,
+        #[arg(long)]
+        note: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum IncidentsCmd {
+    /// Open and acknowledged incidents (--all for every incident).
+    List {
+        #[arg(long)]
+        all: bool,
+    },
+    /// One incident with its timeline.
+    Show {
+        id: i64,
+    },
+    Open {
+        title: String,
+        /// minor, major or critical.
+        #[arg(long, default_value = "major")]
+        severity: String,
+        #[arg(long)]
+        summary: Option<String>,
+    },
+    Note {
+        id: i64,
+        message: String,
+    },
+    Ack {
+        id: i64,
+    },
+    Resolve {
+        id: i64,
+    },
+    Reopen {
+        id: i64,
+    },
 }
 
 #[derive(Subcommand)]
@@ -273,6 +391,21 @@ impl Api {
         self.call("POST", p, Some(&b))
     }
 
+    /// A procedure id from a name or id.
+    fn procedure_id(&self, p: &str) -> R<i64> {
+        if let Ok(id) = p.parse() {
+            return Ok(id);
+        }
+        items(&self.get("/procedures")?)
+            .find(|x| {
+                x["name"]
+                    .as_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(p))
+            })
+            .and_then(|x| x["id"].as_i64())
+            .ok_or_else(|| usage(format!("no procedure named {p:?}")))
+    }
+
     /// A server id from a name or id.
     fn server_id(&self, s: &str) -> R<i64> {
         if let Ok(id) = s.parse() {
@@ -291,6 +424,55 @@ impl Api {
             .and_then(|x| x["id"].as_i64())
             .ok_or_else(|| usage(format!("no server named {s:?}")))
     }
+}
+
+fn items(v: &Value) -> impl Iterator<Item = &Value> {
+    items_of(&v["items"])
+}
+
+fn items_of(v: &Value) -> impl Iterator<Item = &Value> {
+    v.as_array().into_iter().flatten()
+}
+
+fn print_plan(v: &Value) {
+    println!(
+        "{} v{}: highest class {}, needs the {} role{}{}",
+        s(&v["procedure"]["name"]),
+        s(&v["procedure"]["version"]),
+        s(&v["highest_class"]),
+        s(&v["required_role"]),
+        if v["needs_confirmation"] == true {
+            ", needs --confirm <procedure name>"
+        } else {
+            ""
+        },
+        if v["needs_approval"] == true {
+            ", needs a second person's approval"
+        } else {
+            ""
+        }
+    );
+    for st in items_of(&v["steps"]) {
+        let what = if st["ok"] == true {
+            format!("{} [{}]", s(&st["summary"]), s(&st["class"]))
+        } else {
+            format!("CANNOT RUN: {}", s(&st["error"]))
+        };
+        println!(
+            "  {}. {} on {}: {what} — {}",
+            s(&st["step"]),
+            s(&st["name"]),
+            s(&st["server"]),
+            s(&st["would"])
+        );
+        for i in items_of(&st["impact"]) {
+            println!("       may affect {} ({})", s(&i["name"]), s(&i["why"]));
+        }
+    }
+    for p in items_of(&v["problems"]) {
+        println!("  ! {}", s(p));
+    }
+    println!("  {}", s(&v["note"]));
 }
 
 fn s(v: &Value) -> String {
@@ -589,8 +771,32 @@ fn run(cli: Cli) -> R<()> {
                         s(&e["error"])
                     );
                 }
+                for a in items_of(&o["alerts"]) {
+                    println!(
+                        "  ! alert [{}] {}: {}",
+                        s(&a["severity"]),
+                        s(&a["rule"]),
+                        s(&a["message"])
+                    );
+                }
+                for i in items_of(&o["incidents"]) {
+                    println!(
+                        "  ! incident #{} [{}] {} ({})",
+                        s(&i["id"]),
+                        s(&i["severity"]),
+                        s(&i["title"]),
+                        s(&i["status"])
+                    );
+                }
+                if o["pending_approvals"].as_i64().unwrap_or(0) > 0 {
+                    println!(
+                        "approvals waiting: {} (opspilot approvals list)",
+                        s(&o["pending_approvals"])
+                    );
+                }
                 let unhealthy = o["checks"]["down"].as_i64().unwrap_or(0) > 0
-                    || !o["attention"].as_array().is_none_or(Vec::is_empty);
+                    || !o["attention"].as_array().is_none_or(Vec::is_empty)
+                    || !o["alerts"].as_array().is_none_or(Vec::is_empty);
                 if unhealthy {
                     return Err(Fail(1, "infrastructure needs attention".into()));
                 }
@@ -724,7 +930,36 @@ fn run(cli: Cli) -> R<()> {
             let params = parse_params(&e.action, &e.params).map_err(usage)?;
             let api = Api::new(g)?;
             let id = api.server_id(&e.server)?;
-            let v = api.post("/executions", json!({ "server_id": id, "action": e.action, "params": params, "reason": e.reason, "confirm": e.confirm }))?;
+            let v = api
+                .post("/executions", json!({ "server_id": id, "action": e.action, "params": params, "reason": e.reason, "confirm": e.confirm }))
+                .map_err(|Fail(code, m)| {
+                    // Before a confirmation, show what the action may affect.
+                    if !m.contains("needs confirmation") {
+                        return Fail(code, m);
+                    }
+                    let unit = params["unit"].as_str().map(|u| format!("&unit={u}")).unwrap_or_default();
+                    let affected: Vec<String> = api
+                        .get(&format!("/impact?server_id={id}&action={}{unit}", e.action))
+                        .map(|i| items(&i).map(|x| format!("\n  may affect {} ({})", s(&x["name"]), s(&x["why"]))).collect())
+                        .unwrap_or_default();
+                    Fail(code, format!("{m}{}", affected.concat()))
+                })?;
+            if let Some(ap) = v.get("approval") {
+                if g.json {
+                    out(&v)
+                } else {
+                    println!(
+                        "held for approval #{} by another person ({} or above); nothing ran yet",
+                        s(&ap["id"]),
+                        s(&ap["required_role"])
+                    )
+                }
+                return if e.no_wait {
+                    Ok(())
+                } else {
+                    Err(Fail(1, "the execution needs approval".into()))
+                };
+            }
             let eid = v["id"].as_i64().unwrap_or(0);
             if e.no_wait {
                 if g.json {
@@ -851,6 +1086,368 @@ fn run(cli: Cli) -> R<()> {
                     }
                 }
             }
+        }
+        Cmd::Procedures(c) => {
+            let api = Api::new(g)?;
+            match c {
+                ProceduresCmd::List => {
+                    let v = api.get("/procedures")?;
+                    if g.json {
+                        out(&v);
+                        return Ok(());
+                    }
+                    let rows = items(&v)
+                        .map(|x| {
+                            vec![
+                                s(&x["id"]),
+                                s(&x["name"]),
+                                format!("v{}", s(&x["version"])),
+                                s(&x["steps"]),
+                                if x["requires_approval"] == true {
+                                    "yes".into()
+                                } else {
+                                    "no".into()
+                                },
+                                s(&x["last_run_at"]),
+                            ]
+                        })
+                        .collect();
+                    table(
+                        &["id", "name", "version", "steps", "approval", "last run"],
+                        rows,
+                    );
+                }
+                ProceduresCmd::Show {
+                    procedure,
+                    at_version,
+                } => {
+                    let id = api.procedure_id(&procedure)?;
+                    let q = at_version
+                        .map(|v| format!("?version={v}"))
+                        .unwrap_or_default();
+                    let v = api.get(&format!("/procedures/{id}{q}"))?;
+                    if g.json {
+                        out(&v);
+                        return Ok(());
+                    }
+                    println!(
+                        "{} v{} (current v{}){} — {}",
+                        s(&v["name"]),
+                        s(&v["shown_version"]),
+                        s(&v["version"]),
+                        if v["requires_approval"] == true {
+                            ", needs approval"
+                        } else {
+                            ""
+                        },
+                        s(&v["description"])
+                    );
+                    for (i, st) in items_of(&v["steps"]).enumerate() {
+                        println!(
+                            "  {}. {}: {} on {} {} ({}, retries {})",
+                            i + 1,
+                            s(&st["name"]),
+                            s(&st["action"]),
+                            s(&st["server"]),
+                            st["params"],
+                            s(&st["when"]),
+                            s(&st["retries"])
+                        );
+                    }
+                }
+                ProceduresCmd::Apply { file } => {
+                    let text = std::fs::read_to_string(&file)
+                        .map_err(|e| usage(format!("cannot read {}: {e}", file.display())))?;
+                    let body: Value = serde_json::from_str(&text)
+                        .map_err(|e| usage(format!("{}: {e}", file.display())))?;
+                    let name = body["name"]
+                        .as_str()
+                        .ok_or_else(|| usage("the file needs a \"name\""))?;
+                    let existing = items(&api.get("/procedures")?)
+                        .find(|p| {
+                            p["name"]
+                                .as_str()
+                                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                        })
+                        .and_then(|p| p["id"].as_i64());
+                    let v = match existing {
+                        Some(id) => api.call("PUT", &format!("/procedures/{id}"), Some(&body))?,
+                        None => api.post("/procedures", body.clone())?,
+                    };
+                    if g.json {
+                        out(&v)
+                    } else {
+                        println!("procedure {} saved as v{}", s(&v["name"]), s(&v["version"]))
+                    }
+                }
+                ProceduresCmd::Run {
+                    procedure,
+                    dry_run,
+                    reason,
+                    confirm,
+                    incident,
+                    no_wait,
+                } => {
+                    let id = api.procedure_id(&procedure)?;
+                    let v = api.post(
+                        &format!("/procedures/{id}/runs"),
+                        json!({"dry_run": dry_run, "reason": reason, "confirm": confirm, "incident_id": incident}),
+                    )?;
+                    if dry_run {
+                        if g.json {
+                            out(&v);
+                        } else {
+                            print_plan(&v);
+                        }
+                        return if v["can_start"] == true {
+                            Ok(())
+                        } else {
+                            Err(Fail(1, "the run could not start now".into()))
+                        };
+                    }
+                    if let Some(ap) = v.get("approval") {
+                        if g.json {
+                            out(&v)
+                        } else {
+                            println!(
+                                "run #{} waits for approval #{} by another person ({} or above)",
+                                s(&v["run"]["id"]),
+                                s(&ap["id"]),
+                                s(&ap["required_role"])
+                            )
+                        }
+                        return if no_wait {
+                            Ok(())
+                        } else {
+                            Err(Fail(1, "nothing ran yet: the run needs approval".into()))
+                        };
+                    }
+                    let rid = v["id"].as_i64().unwrap_or(0);
+                    if no_wait {
+                        if g.json {
+                            out(&v)
+                        } else {
+                            println!("run #{rid} started")
+                        }
+                        return Ok(());
+                    }
+                    eprintln!("run #{rid} started; following it…");
+                    let mut seen = 0;
+                    loop {
+                        let cur = api.get(&format!("/runs/{rid}"))?;
+                        let events: Vec<&Value> = items_of(&cur["events"]).collect();
+                        if !g.json {
+                            for e in &events[seen.min(events.len())..] {
+                                println!("{} {}", s(&e["at"]), s(&e["message"]));
+                            }
+                        }
+                        seen = events.len();
+                        let status = cur["status"].as_str().unwrap_or("");
+                        if !matches!(status, "running" | "pending_approval") {
+                            if g.json {
+                                out(&cur);
+                            }
+                            return if status == "succeeded" {
+                                Ok(())
+                            } else {
+                                Err(Fail(1, format!("run #{rid} {status}")))
+                            };
+                        }
+                        std::thread::sleep(Duration::from_millis(1000));
+                    }
+                }
+            }
+        }
+        Cmd::Runs(c) => {
+            let api = Api::new(g)?;
+            match c {
+                RunsCmd::List { limit } => {
+                    let v = api.get(&format!("/runs?limit={limit}"))?;
+                    if g.json {
+                        out(&v);
+                        return Ok(());
+                    }
+                    let rows = items(&v)
+                        .map(|x| {
+                            vec![
+                                s(&x["id"]),
+                                s(&x["created_at"]),
+                                format!(
+                                    "{} v{}",
+                                    s(&x["procedure"]["name"]),
+                                    s(&x["procedure"]["version"])
+                                ),
+                                s(&x["status"]),
+                                format!(
+                                    "{}/{}",
+                                    s(&x["current_step"]).min(s(&x["step_count"])),
+                                    s(&x["step_count"])
+                                ),
+                                s(&x["requested_by"]),
+                            ]
+                        })
+                        .collect();
+                    table(
+                        &["id", "created", "procedure", "status", "step", "by"],
+                        rows,
+                    );
+                }
+                RunsCmd::Show { id } => {
+                    let v = api.get(&format!("/runs/{id}"))?;
+                    if g.json {
+                        out(&v);
+                        return Ok(());
+                    }
+                    println!(
+                        "run #{id}: {} v{} — {}\n  {}",
+                        s(&v["procedure"]["name"]),
+                        s(&v["procedure"]["version"]),
+                        s(&v["status"]),
+                        s(&v["decision"])
+                    );
+                    for e in items_of(&v["events"]) {
+                        println!("  {} {}", s(&e["at"]), s(&e["message"]));
+                    }
+                }
+                RunsCmd::Cancel { id } => {
+                    let v = api.post(&format!("/runs/{id}/cancel"), json!({}))?;
+                    if g.json {
+                        out(&v)
+                    } else {
+                        println!("run #{id} cancelled")
+                    }
+                }
+            }
+        }
+        Cmd::Approvals(c) => {
+            let api = Api::new(g)?;
+            let approving = matches!(c, ApprovalsCmd::Approve { .. });
+            match c {
+                ApprovalsCmd::List { all } => {
+                    let v = api.get(if all {
+                        "/approvals"
+                    } else {
+                        "/approvals?status=pending"
+                    })?;
+                    if g.json {
+                        out(&v);
+                        return Ok(());
+                    }
+                    let rows = items(&v)
+                        .map(|x| {
+                            vec![
+                                s(&x["id"]),
+                                s(&x["summary"]),
+                                s(&x["class"]),
+                                s(&x["requested_by"]),
+                                s(&x["required_role"]),
+                                s(&x["status"]),
+                                s(&x["expires_at"]),
+                            ]
+                        })
+                        .collect();
+                    table(
+                        &["id", "request", "class", "by", "needs", "status", "expires"],
+                        rows,
+                    );
+                }
+                ApprovalsCmd::Approve { id, note } | ApprovalsCmd::Reject { id, note } => {
+                    let verb = if approving { "approve" } else { "reject" };
+                    let v =
+                        api.post(&format!("/approvals/{id}/{verb}"), json!({ "note": note }))?;
+                    if g.json {
+                        out(&v)
+                    } else {
+                        println!("approval #{id} {}", s(&v["status"]));
+                        if let Some(e) = v["execution_id"].as_i64() {
+                            println!("queued as execution #{e}");
+                        }
+                    }
+                }
+            }
+        }
+        Cmd::Incidents(c) => {
+            let api = Api::new(g)?;
+            let status = |id: i64, st: &str| {
+                api.post(&format!("/incidents/{id}/status"), json!({ "status": st }))
+            };
+            let v = match c {
+                IncidentsCmd::List { all } => {
+                    let v = api.get(if all { "/incidents" } else { "/incidents?status=active" })?;
+                    if g.json {
+                        out(&v);
+                        return Ok(());
+                    }
+                    let rows = items(&v)
+                        .map(|x| vec![s(&x["id"]), s(&x["created_at"]), s(&x["severity"]), s(&x["status"]), s(&x["title"])])
+                        .collect();
+                    table(&["id", "opened", "severity", "status", "title"], rows);
+                    return Ok(());
+                }
+                IncidentsCmd::Show { id } => api.get(&format!("/incidents/{id}"))?,
+                IncidentsCmd::Open { title, severity, summary } => api.post(
+                    "/incidents",
+                    json!({"title": title, "severity": severity, "summary": summary.unwrap_or_default()}),
+                )?,
+                IncidentsCmd::Note { id, message } => api.post(&format!("/incidents/{id}/notes"), json!({ "message": message }))?,
+                IncidentsCmd::Ack { id } => status(id, "acknowledged")?,
+                IncidentsCmd::Resolve { id } => status(id, "resolved")?,
+                IncidentsCmd::Reopen { id } => status(id, "open")?,
+            };
+            if g.json {
+                out(&v);
+                return Ok(());
+            }
+            println!(
+                "incident #{} [{}] {} — {}",
+                s(&v["id"]),
+                s(&v["severity"]),
+                s(&v["title"]),
+                s(&v["status"])
+            );
+            let names: Vec<String> = items_of(&v["resources"]).map(|r| s(&r["name"])).collect();
+            if !names.is_empty() {
+                println!("  affected: {}", names.join(", "));
+            }
+            for e in items_of(&v["timeline"]) {
+                println!(
+                    "  {} {} {}",
+                    s(&e["at"]),
+                    e["actor"].as_str().unwrap_or("system"),
+                    s(&e["message"])
+                );
+            }
+        }
+        Cmd::Alerts { all } => {
+            let api = Api::new(g)?;
+            let v = api.get(if all {
+                "/alerts"
+            } else {
+                "/alerts?status=firing"
+            })?;
+            if g.json {
+                out(&v);
+                return Ok(());
+            }
+            let rows = items(&v)
+                .map(|x| {
+                    vec![
+                        s(&x["id"]),
+                        s(&x["started_at"]),
+                        s(&x["severity"]),
+                        s(&x["status"]),
+                        s(&x["rule"]["name"]),
+                        s(&x["message"]),
+                        s(&x["incident_id"]),
+                    ]
+                })
+                .collect();
+            table(
+                &[
+                    "id", "since", "severity", "status", "rule", "message", "incident",
+                ],
+                rows,
+            );
         }
     }
     Ok(())

@@ -5,8 +5,10 @@
 mod access;
 mod agent;
 mod checks;
-mod executions;
-mod inventory;
+pub mod executions;
+mod incidents;
+pub mod inventory;
+pub mod procedures;
 mod system;
 
 pub use access::{local_reset, prepare_setup};
@@ -438,6 +440,8 @@ pub fn router(state: Shared) -> Router {
         .merge(inventory::routes())
         .merge(executions::routes())
         .merge(checks::routes())
+        .merge(procedures::routes())
+        .merge(incidents::routes())
         .merge(system::routes())
         .fallback(|| async { ApiError::not_found("endpoint") });
     let mut app = Router::new()
@@ -567,3 +571,5 @@ mod tests {
 
 #[cfg(test)]
 mod tests_e2e;
+#[cfg(test)]
+mod tests_v2;

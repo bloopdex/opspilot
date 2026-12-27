@@ -180,6 +180,184 @@ CREATE TABLE audit (
 );
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 "#,
+    // 2 — v2.0: procedures and runs, approvals, automations, alert rules and alerts, incidents, resources and
+    // dependencies. Executions gain the run and the incident they belong to.
+    r#"
+CREATE TABLE procedures (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    description TEXT NOT NULL DEFAULT '',
+    version INTEGER NOT NULL,
+    requires_approval INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE procedure_versions (
+    procedure_id INTEGER NOT NULL REFERENCES procedures (id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    steps TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (procedure_id, version)
+);
+CREATE TABLE incidents (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    severity TEXT NOT NULL CHECK (severity IN ('minor', 'major', 'critical')),
+    status TEXT NOT NULL CHECK (status IN ('open', 'acknowledged', 'resolved')),
+    summary TEXT NOT NULL DEFAULT '',
+    opened_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    acknowledged_at INTEGER,
+    acknowledged_by TEXT,
+    resolved_at INTEGER,
+    resolved_by TEXT
+);
+CREATE INDEX incidents_by_status ON incidents (status, id);
+CREATE TABLE incident_events (
+    id INTEGER PRIMARY KEY,
+    incident_id INTEGER NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    actor TEXT,
+    kind TEXT NOT NULL,
+    message TEXT NOT NULL,
+    ref_id INTEGER
+);
+CREATE INDEX incident_events_by_incident ON incident_events (incident_id, id);
+CREATE TABLE runs (
+    id INTEGER PRIMARY KEY,
+    procedure_id INTEGER REFERENCES procedures (id) ON DELETE SET NULL,
+    procedure_name TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    steps TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending_approval', 'running', 'succeeded', 'failed', 'cancelled', 'rejected')),
+    requested_by TEXT NOT NULL,
+    trigger TEXT NOT NULL,
+    reason TEXT,
+    decision TEXT NOT NULL,
+    incident_id INTEGER REFERENCES incidents (id) ON DELETE SET NULL,
+    automation_id INTEGER,
+    step INTEGER NOT NULL DEFAULT 0,
+    attempt INTEGER NOT NULL DEFAULT 0,
+    execution_id INTEGER,
+    step_started_at INTEGER,
+    next_at INTEGER,
+    any_failed INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    started_at INTEGER,
+    finished_at INTEGER,
+    cancelled_by TEXT
+);
+CREATE INDEX runs_by_status ON runs (status, id);
+CREATE INDEX runs_by_automation ON runs (automation_id, created_at);
+CREATE TABLE run_events (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    step INTEGER,
+    kind TEXT NOT NULL,
+    message TEXT NOT NULL,
+    execution_id INTEGER
+);
+CREATE INDEX run_events_by_run ON run_events (run_id, id);
+CREATE TABLE approvals (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('execution', 'run')),
+    run_id INTEGER REFERENCES runs (id) ON DELETE CASCADE,
+    request TEXT,
+    class TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    requested_by TEXT NOT NULL,
+    required_role TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'expired')),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    decided_by TEXT,
+    decided_at INTEGER,
+    note TEXT,
+    execution_id INTEGER
+);
+CREATE INDEX approvals_by_status ON approvals (status, id);
+CREATE TABLE alert_rules (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    kind TEXT NOT NULL CHECK (kind IN ('metric', 'check', 'agent_offline')),
+    server_id INTEGER REFERENCES servers (id) ON DELETE CASCADE,
+    metric TEXT CHECK (metric IN ('cpu', 'memory', 'disk', 'swap', 'load1')),
+    op TEXT CHECK (op IN ('>', '<')),
+    threshold REAL,
+    for_secs INTEGER NOT NULL DEFAULT 0,
+    check_id INTEGER REFERENCES checks (id) ON DELETE CASCADE,
+    severity TEXT NOT NULL CHECK (severity IN ('minor', 'major', 'critical')),
+    open_incident INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE alerts (
+    id INTEGER PRIMARY KEY,
+    rule_id INTEGER NOT NULL REFERENCES alert_rules (id) ON DELETE CASCADE,
+    rule_name TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    server_id INTEGER REFERENCES servers (id) ON DELETE SET NULL,
+    severity TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('firing', 'resolved')),
+    message TEXT NOT NULL,
+    value REAL,
+    started_at INTEGER NOT NULL,
+    resolved_at INTEGER,
+    incident_id INTEGER REFERENCES incidents (id) ON DELETE SET NULL
+);
+CREATE UNIQUE INDEX alerts_one_firing ON alerts (rule_id, subject) WHERE status = 'firing';
+CREATE INDEX alerts_by_id ON alerts (status, id);
+CREATE TABLE automations (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    procedure_id INTEGER NOT NULL REFERENCES procedures (id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'alert')),
+    interval_minutes INTEGER,
+    alert_rule_id INTEGER REFERENCES alert_rules (id) ON DELETE CASCADE,
+    allowed_classes TEXT NOT NULL,
+    max_runs_per_hour INTEGER NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    next_run_at INTEGER,
+    last_run_at INTEGER,
+    last_result TEXT,
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE resources (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    kind TEXT NOT NULL CHECK (kind IN ('application', 'database', 'cache', 'worker', 'external', 'service')),
+    server_id INTEGER REFERENCES servers (id) ON DELETE SET NULL,
+    unit TEXT,
+    description TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE dependencies (
+    resource_id INTEGER NOT NULL REFERENCES resources (id) ON DELETE CASCADE,
+    depends_on INTEGER NOT NULL REFERENCES resources (id) ON DELETE CASCADE,
+    source TEXT NOT NULL DEFAULT 'configured' CHECK (source IN ('configured', 'observed', 'inferred')),
+    note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (resource_id, depends_on),
+    CHECK (resource_id <> depends_on)
+);
+CREATE INDEX dependencies_by_target ON dependencies (depends_on);
+CREATE TABLE incident_resources (
+    incident_id INTEGER NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
+    resource_id INTEGER NOT NULL REFERENCES resources (id) ON DELETE CASCADE,
+    PRIMARY KEY (incident_id, resource_id)
+);
+ALTER TABLE executions ADD COLUMN run_id INTEGER REFERENCES runs (id) ON DELETE SET NULL;
+ALTER TABLE executions ADD COLUMN incident_id INTEGER REFERENCES incidents (id) ON DELETE SET NULL;
+"#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
@@ -286,6 +464,23 @@ pub fn audit(c: &Connection, a: Audit) {
     }
 }
 
+/// One entry on an incident's timeline. Like the audit log, a failure is reported, not propagated.
+pub fn incident_event(
+    c: &Connection,
+    incident: i64,
+    actor: Option<&str>,
+    kind: &str,
+    message: &str,
+    ref_id: Option<i64>,
+) {
+    if let Err(e) = c.execute(
+        "INSERT INTO incident_events (incident_id, at, actor, kind, message, ref_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![incident, now(), actor, kind, message, ref_id],
+    ) {
+        eprintln!("opspilot-server: cannot write incident #{incident} event: {e}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,6 +499,42 @@ mod tests {
         assert_eq!(iso(0), "1970-01-01T00:00:00Z");
         assert_eq!(iso(1_798_243_200 + 3661), "2026-12-26T01:01:01Z");
         assert_eq!(civil_from_days(-1), (1969, 12, 31));
+    }
+
+    /// A 1.0 database (schema 1) with data upgrades in place; nothing is lost.
+    #[test]
+    fn a_version_1_database_upgrades() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.db");
+        {
+            let mut c = Connection::open(&path).unwrap();
+            let tx = c.transaction().unwrap();
+            tx.execute_batch(MIGRATIONS[0]).unwrap();
+            tx.pragma_update(None, "user_version", 1).unwrap();
+            tx.commit().unwrap();
+            c.execute(
+                "INSERT INTO servers (name, created_at, updated_at) VALUES ('web-1', 1, 1)",
+                [],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO executions (job_id, server_id, server_name, agent_id, action, params, class, summary, status,
+                     requested_by, decision, timeout_secs, created_at, expires_at)
+                 VALUES ('job_1', 1, 'web-1', 'a', 'service.status', '{}', 'observe', 's', 'succeeded', 'admin', 'allowed', 30, 1, 2)",
+                [],
+            )
+            .unwrap();
+        }
+        let c = open(&path).unwrap();
+        assert_eq!(schema_version(&c).unwrap(), 2);
+        let (name, run): (String, Option<i64>) = c
+            .query_row(
+                "SELECT server_name, run_id FROM executions WHERE job_id = 'job_1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((name.as_str(), run), ("web-1", None));
     }
 
     #[test]

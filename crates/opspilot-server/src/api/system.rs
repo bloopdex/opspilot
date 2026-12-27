@@ -148,7 +148,35 @@ async fn overview(State(s): State<Shared>, _a: Auth) -> ApiResult<Json<J>> {
         [now - 86_400],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    let list = |sql: &str,
+                f: fn(&rusqlite::Row) -> rusqlite::Result<J>|
+     -> rusqlite::Result<Vec<J>> { db.prepare(sql)?.query_map([], f)?.collect() };
+    let alerts = list(
+        "SELECT id, rule_name, subject, severity, message, started_at, incident_id FROM alerts WHERE status = 'firing'
+         ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'major' THEN 1 ELSE 2 END, id DESC LIMIT 20",
+        |r| {
+            Ok(json!({ "id": r.get::<_, i64>(0)?, "rule": r.get::<_, String>(1)?, "subject": r.get::<_, String>(2)?,
+                       "severity": r.get::<_, String>(3)?, "message": r.get::<_, String>(4)?, "since": iso(r.get(5)?),
+                       "incident_id": r.get::<_, Option<i64>>(6)? }))
+        },
+    )?;
+    let incidents = list(
+        "SELECT id, title, severity, status, created_at FROM incidents WHERE status <> 'resolved' ORDER BY id DESC LIMIT 10",
+        |r| {
+            Ok(
+                json!({ "id": r.get::<_, i64>(0)?, "title": r.get::<_, String>(1)?, "severity": r.get::<_, String>(2)?,
+                       "status": r.get::<_, String>(3)?, "created_at": iso(r.get(4)?) }),
+            )
+        },
+    )?;
+    let (approvals, runs): (i64, i64) = db.query_row(
+        "SELECT (SELECT count(*) FROM approvals WHERE status = 'pending'),
+                (SELECT count(*) FROM runs WHERE status = 'running')",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     Ok(Json(json!({
+        "alerts": alerts, "incidents": incidents, "pending_approvals": approvals, "running_runs": runs,
         "servers": counts, "attention": attention,
         "checks": { "up": checks.0, "down": checks.1, "unknown": checks.2, "failing": down_checks },
         "executions": { "active": running, "recent_failures": failed, "last_24h": { "total": total24, "succeeded": ok24 } },
@@ -189,13 +217,18 @@ async fn audit_log(State(s): State<Shared>, a: Auth, Q(f): Q<AuditFilter>) -> Ap
 
 fn policy_json(db: &rusqlite::Connection) -> ApiResult<J> {
     let mut roles = serde_json::Map::new();
+    let mut approval = serde_json::Map::new();
     for c in [Class::Observe, Class::Operate, Class::Disruptive] {
         roles.insert(
             c.as_str().into(),
             json!(controls::required_role(db, c)?.as_str()),
         );
+        approval.insert(
+            c.as_str().into(),
+            json!(controls::approval_required(db, c)?),
+        );
     }
-    Ok(json!({ "required_role": roles }))
+    Ok(json!({ "required_role": roles, "approval": approval }))
 }
 
 async fn get_policy(State(s): State<Shared>, _a: Auth) -> ApiResult<Json<J>> {
@@ -204,7 +237,11 @@ async fn get_policy(State(s): State<Shared>, _a: Auth) -> ApiResult<Json<J>> {
 
 #[derive(Deserialize)]
 struct PolicyReq {
+    #[serde(default)]
     required_role: std::collections::BTreeMap<String, Role>,
+    /// Classes whose executions need a second person's approval.
+    #[serde(default)]
+    approval: std::collections::BTreeMap<String, bool>,
 }
 
 async fn put_policy(
@@ -214,10 +251,14 @@ async fn put_policy(
 ) -> ApiResult<Json<J>> {
     a.require(Role::Admin)?;
     let db = s.db();
-    for (class, role) in &r.required_role {
-        let c = Class::parse(class)
-            .ok_or_else(|| ApiError::bad_request(format!("unknown class {class:?}")))?;
-        controls::set_required_role(&db, c, *role).map_err(ApiError::bad_request)?;
+    let class = |c: &str| {
+        Class::parse(c).ok_or_else(|| ApiError::bad_request(format!("unknown class {c:?}")))
+    };
+    for (c, role) in &r.required_role {
+        controls::set_required_role(&db, class(c)?, *role).map_err(ApiError::bad_request)?;
+    }
+    for (c, on) in &r.approval {
+        controls::set_approval_required(&db, class(c)?, *on)?;
     }
     let p = policy_json(&db)?;
     audit(
@@ -228,7 +269,10 @@ async fn put_policy(
             target: None,
             outcome: "ok",
             ip: Some(&a.ip),
-            detail: Some(p["required_role"].to_string()),
+            detail: Some(format!(
+                "roles {}, approval {}",
+                p["required_role"], p["approval"]
+            )),
         },
     );
     Ok(Json(p))

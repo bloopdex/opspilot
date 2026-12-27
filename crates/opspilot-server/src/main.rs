@@ -1,11 +1,14 @@
 //! `opspilot-server`: the OpsPilot control plane — the HTTP API (/api/v1), the agent protocol (/agent/v1), the
 //! dashboard, and the background engine (job sweeps, checks, metric rollups).
 
+mod alerting;
 mod api;
 mod config;
 mod controls;
 mod crypto;
 mod engine;
+mod graph;
+mod runs;
 mod store;
 mod web;
 
@@ -194,6 +197,8 @@ fn serve(settings: config::Settings) -> ExitCode {
         };
         tokio::spawn(engine::housekeeping(state.clone()));
         tokio::spawn(engine::checker(state.clone()));
+        tokio::spawn(runs::engine(state.clone()));
+        tokio::spawn(alerting::engine(state.clone()));
         let app = api::router(state.clone());
         eprintln!(
             "opspilot-server {} listening on {scheme}://{bind} ({})",

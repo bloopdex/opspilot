@@ -18,7 +18,7 @@ struct T {
 pub struct Srv {
     pub base: String,
     pub state: Shared,
-    _dir: tempfile::TempDir,
+    pub dir: tempfile::TempDir,
     _rt: tokio::runtime::Runtime,
 }
 
@@ -51,9 +51,20 @@ pub fn start() -> Srv {
     Srv {
         base: format!("http://127.0.0.1:{}", addr.port()),
         state,
-        _dir: dir,
+        dir,
         _rt: rt,
     }
+}
+
+/// A second control plane on the same state directory, as after a restart: only the database carries over.
+pub fn restart(srv: &Srv) -> Shared {
+    let settings = T::try_parse_from(["t", "--data-dir", srv.dir.path().to_str().unwrap()])
+        .unwrap()
+        .s;
+    let transport = settings.transport().unwrap();
+    let db = store::open(&srv.dir.path().join("state.db")).unwrap();
+    let signer = crypto::load_signer(srv.dir.path()).unwrap();
+    AppState::new(settings, transport, db, signer)
 }
 
 /// A browser-like client: session cookie + CSRF header, or a Bearer token.
