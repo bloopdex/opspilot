@@ -10,7 +10,7 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 | Lifecycle stage (SoT §15) | RELEASE (1.0) |
 | Current phase | 1.0 release; then Phase 4 (Procedures and Automation) for 2.0 |
 | Branch | `main` |
-| Repository | https://github.com/bloopdex/opspilot (to be created at the first push) |
+| Repository | https://github.com/bloopdex/opspilot (public) |
 | Latest release | none published yet |
 | Last updated | 2026-12-27 |
 
@@ -35,7 +35,7 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 - [x] M2 Control plane, agent, signed protocol (`6f03c4e`)
 - [x] M3 CLI and real-process end-to-end tests (`ba41783`)
 - [x] M4 Dashboard with browser e2e and axe (`038f59a`)
-- [ ] M5 Packaging, CI, docs; repository created; CI green on GitHub
+- [x] M5 Packaging, CI, docs (`86aabf9`); repository created; CI green on GitHub (run 52090619444: lint, test ubuntu-24.04 and windows-2025, supply-chain, web, docker)
 - [ ] M6 v1.0.0 released (tag, archives, checksums, image) and confirmed by GitHub
 - [ ] M7 v2.0.0 · M8 v3.0.0 · M9 v4.0.0
 
@@ -43,8 +43,8 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 
 | Suite | Result |
 |---|---|
-| `cargo test -p opspilot-core` | 11 passed |
-| `cargo test -p opspilot-agent` | 9 passed |
+| `cargo test -p opspilot-core` | 15 passed |
+| `cargo test -p opspilot-agent` | 11 passed |
 | `cargo test -p opspilot-server` (incl. in-process API suite) | 22 passed |
 | `cargo test -p opspilot-cli` | 2 passed |
 | `cargo test -p opspilot-e2e` (real server, agent and CLI processes) | 1 passed (≈32 s) |
@@ -54,10 +54,12 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 | `web`: eslint, tsc | clean |
 | `web`: vitest | 12 passed (3 files) |
 | `web`: `npm audit --audit-level=high` | 0 vulnerabilities |
-| `web`: Playwright e2e (real server and agent, axe light and dark) | 1 passed (≈35 s) |
+| `web`: Playwright e2e (real server and agent, axe light and dark) | 1 passed (≈35 s); one colour-contrast flake fixed by measuring with reduced motion |
 
-**Not yet verified:** Linux (no Linux machine or WSL locally; CI will be the first Linux run), the container build
-(no Docker locally), macOS builds, systemd units and `install-agent.sh` on a real host, service control through
+CI on GitHub runs the same Rust suites on ubuntu-24.04 and windows-2025 (identical counts), the web suites, and
+builds and smoke-tests the container (non-root, health check).
+
+**Not yet verified:** macOS builds, systemd units and `install-agent.sh` on a real host, service control through
 sudo or a real Windows service. No performance measurements exist yet (NFR-3/NFR-4 are 4.0 work).
 
 ## Failures and fixes (this release)
@@ -66,6 +68,8 @@ Recorded in commit messages; notable ones:
 - Signed agent requests failed behind the nested router (`Uri` lacked `/agent/v1`). Fixed by signing over
   `OriginalUri`.
 - The TCP-check test shared a listener with the HTTP check and consumed its reply. Fixed with separate listeners.
+- CI on GitHub: the e2e test could not find the binaries under cargo's newer build-dir layout. Fixed by searching
+  the test executable's ancestors.
 - `npm ci` failed after a blanket version replace in `package-lock.json`. Fixed by restoring the lock file and
   changing only the root entries.
 
@@ -77,7 +81,8 @@ and signatures · 006 typed capabilities and agent policy · 007 dashboard stack
 
 ## Security findings
 
-See "Security review (1.0)" below. The threat model's residual risks are listed in `docs/threat-model.md` and
+An independent security review (2026-12-27) confirmed six findings (one High, two Medium, one Medium-low, two
+Low); all are fixed in `b236fa9` with regression tests. Details: `docs/threat-model.md` § Security review (1.0). The threat model's residual risks are listed in `docs/threat-model.md` and
 `docs/security.md` § Known limits.
 
 ## Assumptions and deviations
@@ -90,12 +95,9 @@ See "Security review (1.0)" below. The threat model's residual risks are listed 
 
 ## Remaining tasks (1.0)
 
-1. Address the independent security review's confirmed findings.
-2. Commit packaging, CI and docs. Create the public repository `bloopdex/opspilot` and push.
-3. Make CI green on GitHub (first Linux and container runs). Fix what Linux reveals.
-4. Tag `v1.0.0`. Confirm the release, archives, checksums and image on GitHub.
-5. Logseq pages and the SoT change proposal with the verified release facts.
+1. Tag `v1.0.0`. Confirm the release, archives, checksums and image on GitHub.
+2. Logseq pages and the SoT change proposal with the verified release facts.
 
 ## Next action
 
-Apply the security review's confirmed fixes, then commit and create the GitHub repository.
+Tag `v1.0.0` once CI on `main` is green, then verify the published release.
