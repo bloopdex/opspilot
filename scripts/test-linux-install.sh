@@ -336,7 +336,7 @@ wait_for "the alert resolved" alert_is resolved
 wait_for "the resolution notification" hook_has resolved
 timeline=$(api GET "/incidents/$incident")
 expect "incident has the automated run" "$(jq '.runs | length' <<<"$timeline")" "1"
-echo "$timeline" | jq -r '.events[] | "  timeline: \(.kind) \(.message // "")"'
+echo "$timeline" | jq -r '.timeline[] | "  timeline: \(.kind) \(.message // "")"'
 
 echo
 echo "LINUX-INSTALL-OK"

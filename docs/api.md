@@ -133,7 +133,7 @@ while it lasts).
 | PUT, DELETE | `/alert-rules/{id}` | operator | a change resolves the rule's firing alerts (and tells their channels). PUT replaces `channels`: send the list every time |
 | GET | `/alerts?status=firing&rule_id=` | viewer | paged |
 | GET, POST | `/incidents?status=active` | viewer / operator | create: `{title, severity: minor\|major\|critical, summary?, resource_ids?}` |
-| GET | `/incidents/{id}` | viewer | adds `events` (timeline), `resources`, `alerts`, `executions`, `runs` |
+| GET | `/incidents/{id}` | viewer | adds `timeline`, `resources`, `alerts`, `executions`, `runs` |
 | POST | `/incidents/{id}/status` | operator | `{status: open\|acknowledged\|resolved}` |
 | POST | `/incidents/{id}/notes` | operator | `{message}` |
 | GET, POST | `/resources` | viewer / operator | `{name, kind: application\|database\|cache\|worker\|external\|service, server_id?, unit?, description?}`; list includes `depends_on` and since 3.0 `health: {status: healthy\|degraded\|down\|unknown, reason}` |
