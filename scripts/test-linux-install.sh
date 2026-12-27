@@ -16,6 +16,7 @@ work=$(mktemp -d)
 on_exit() {
   local rc=$?
   [ "$rc" -eq 0 ] || sudo journalctl -u opspilot-server -u opspilot-agent --no-pager -n 80 || true
+  jobs -p | xargs -r kill 2>/dev/null || true
   rm -rf "$work"
   exit "$rc"
 }
@@ -264,6 +265,68 @@ wait_for "the fresh agent online" agent_online
 cli exec host-2 system.info >/dev/null
 expect "server user" "$(unit_prop opspilot-server User)" "opspilot-server"
 expect "agent user" "$(unit_prop opspilot-agent User)" "opspilot"
+
+step "Scenario B: a service fails; check, alert, incident, notification, automated restart, recovery"
+# The service OpsPilot looks after: a plain unit that does not restart itself.
+printf '[Service]\nExecStart=/usr/bin/python3 -m http.server 8099 --bind 127.0.0.1\nRestart=no\n' |
+  sudo tee /etc/systemd/system/demo-web.service >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl start demo-web
+# Service control as docs/configuration.md#services describes, with what install-agent.sh printed for this unit.
+sudo sh "$new/packaging/install-agent.sh" "$new/opspilot-agent" demo-web.service | tee "$work/demo-agent.txt" >/dev/null
+grep -qx 'opspilot ALL=(root) NOPASSWD: /usr/bin/systemctl start demo-web.service, /usr/bin/systemctl stop demo-web.service, /usr/bin/systemctl restart demo-web.service' "$work/demo-agent.txt"
+printf '[execution]\nallow = ["observe", "operate", "disruptive"]\n\n[services]\nsudo = true\nallowed = ["demo-web.service"]\n' |
+  sudo tee /etc/opspilot/agent.toml >/dev/null
+grep -x 'opspilot ALL=.*demo-web.service' "$work/demo-agent.txt" | sudo tee /etc/sudoers.d/opspilot >/dev/null
+sudo chmod 0440 /etc/sudoers.d/opspilot
+sudo visudo -cf /etc/sudoers.d/opspilot >/dev/null
+sudo mkdir -p /etc/systemd/system/opspilot-agent.service.d
+printf '[Service]\nNoNewPrivileges=no\n' | sudo tee /etc/systemd/system/opspilot-agent.service.d/override.conf >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl restart opspilot-agent
+wait_for "the agent online with service control" agent_online
+# A webhook receiver standing in for the team's chat: it appends each notification to a file.
+cat >"$work/receiver.py" <<'PY'
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("content-length", 0)))
+        with open(sys.argv[1], "ab") as f:
+            f.write(body + b"\n")
+        self.send_response(204)
+        self.end_headers()
+    def log_message(self, *a):
+        pass
+http.server.HTTPServer(("127.0.0.1", 8098), H).serve_forever()
+PY
+python3 "$work/receiver.py" "$work/hooks.txt" &
+cli checks add demo-web --tcp 127.0.0.1:8099 --interval 10 >/dev/null
+demo_up() { [ "$(cli --json checks list | jq -r '.items[] | select(.name == "demo-web") | .status')" = up ]; }
+wait_for "the demo-web check up" demo_up
+check=$(cli --json checks list | jq -r '.items[] | select(.name == "demo-web") | .id')
+channel=$(api POST /channels '{"name":"ops-hook","kind":"webhook","url":"http://127.0.0.1:8098/hook"}' | jq -r .id)
+proc=$(api POST /procedures '{"name":"restart-demo-web","steps":[
+  {"name":"restart","server":"host-2","action":"service.restart","params":{"unit":"demo-web.service"}},
+  {"name":"wait","wait_for_check":"demo-web","timeout_secs":60}]}' | jq -r .id)
+rule=$(api POST /alert-rules "{\"name\":\"demo-web down\",\"kind\":\"check\",\"check_id\":$check,\"severity\":\"major\",\"open_incident\":true,\"channels\":[$channel]}" | jq -r .id)
+api POST /automations "{\"name\":\"heal-demo-web\",\"procedure_id\":$proc,\"trigger\":\"alert\",\"alert_rule_id\":$rule,\"allowed_classes\":[\"observe\",\"operate\",\"disruptive\"],\"enabled\":true,\"confirm\":\"heal-demo-web\"}" >/dev/null
+alert_status() { api GET "/alerts?rule_id=$rule" | jq -r '.items[0].status'; }
+alert_is() { [ "$(alert_status)" = "$1" ]; }
+hook_has() { grep -q "\"event\":\"$1\"" "$work/hooks.txt"; }
+run_succeeded() { [ "$(api GET "/runs?procedure_id=$proc" | jq -r '.items[0].status')" = succeeded ]; }
+# The failure: the process dies and, with Restart=no, stays down.
+sudo systemctl kill -s KILL demo-web
+wait_for "the alert firing" alert_is firing
+incident=$(api GET "/alerts?rule_id=$rule" | jq -r '.items[0].incident_id')
+[ "$incident" != null ] || fail "the alert opened no incident"
+wait_for "the firing notification" hook_has firing
+wait_for "the automation's restart run to succeed" run_succeeded
+expect "demo-web after the automated restart" "$(systemctl is-active demo-web)" "active"
+wait_for "the alert resolved" alert_is resolved
+wait_for "the resolution notification" hook_has resolved
+timeline=$(api GET "/incidents/$incident")
+expect "incident has the automated run" "$(jq '.runs | length' <<<"$timeline")" "1"
+echo "$timeline" | jq -r '.events[] | "  timeline: \(.kind) \(.message // "")"'
 
 echo
 echo "LINUX-INSTALL-OK"
