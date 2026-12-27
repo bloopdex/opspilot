@@ -191,6 +191,8 @@ sudo systemctl stop opspilot-server
 if sudo -u opspilot-server opspilot-server restore --data-dir /var/lib/opspilot-server --from /var/backups/opspilot/damaged; then
   fail "restored a damaged backup"
 fi
+# This test starts the server six times within seconds, past systemd's default start limit (5 in 10 s).
+sudo systemctl reset-failed opspilot-server
 sudo systemctl start opspilot-server
 wait_for "the control plane after the refused restore" ready
 wait_for "the agent online after the refused restore" agent_online

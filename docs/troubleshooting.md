@@ -4,6 +4,7 @@
 
 | Symptom | Cause and fix |
 |---|---|
+| systemd: `Start request repeated too quickly` (`start-limit-hit`) | More than 5 starts in 10 s, for example several restarts in a row during an upgrade or a restore. Find the cause in `journalctl -u opspilot-server`, then `sudo systemctl reset-failed opspilot-server` and start it again. |
 | `refusing to serve plain HTTP on 0.0.0.0:8080` | Non-loopback address without TLS. Use `--tls-cert/--tls-key`, or `--behind-proxy --public-url https://…` behind an HTTPS proxy ([configuration.md](configuration.md#remote-access)). |
 | `unknown_host`: "this server does not answer to that host name" | The `Host` header is not the public URL's host. Add the name with `--allowed-hosts`. |
 | Lost the setup token | It is printed at every start while no account exists. Restart the server and read its output again. |

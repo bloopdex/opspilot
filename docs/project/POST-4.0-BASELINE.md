@@ -55,6 +55,10 @@ Found by the new CI jobs during this cycle:
 - The audit verification flag was process-wide, so two servers in one process (the test suites) refused each other's
   verifications with 409.
 - A check created with `--interval 10` and no timeout was refused: the default timeout (10 s) equalled the interval.
+- Upgrading 4.0 → 4.1 (found while writing the 4.1 installer, by the Linux install test): until the restart the data
+  directory still belongs to 4.0's `opspilot` user, so a pre-upgrade backup as `opspilot-server` could not read it,
+  and `backup` reported the permission error as a missing database. The installer now prints the backup command for
+  the directory's current owner.
 
 ## Deferred
 

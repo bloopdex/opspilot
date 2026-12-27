@@ -44,6 +44,7 @@ path tested under real systemd, macOS in CI, and the fixes from a new security r
 
 - Two audit verifications on different servers in one process refused each other (409); a verification dropped
   mid-way (client gone) could leave every later one refused until a restart.
+- `backup` reported an unreadable database as missing (`no state.db`); it now names the permission problem.
 
 ### Security
 
