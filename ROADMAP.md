@@ -53,6 +53,7 @@ maintenance windows), FR-53 (health propagation and correlation), TLS certificat
 - Users can be limited to server groups, for both reading and execution.
 - Operator-triggered agent key rotation. A minimum agent version, with compatibility warnings.
 - Reports: availability, executions and incidents per period, exportable.
+- Moved from 2.0: wait-for-check procedure steps; daily-time schedules; a cooldown after a failed automated run.
 
 ## 4.0: Hardened, documented and proven
 

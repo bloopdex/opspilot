@@ -41,10 +41,11 @@ IDs are referenced from tests and the roadmap. The version that delivers each re
 
 ### Procedures and automation
 - **FR-40** [2.0] Procedures: named, versioned, multi-step; per-step target, action, params, condition, retries,
-  timeout, continue-on-failure, wait-for-check.
+  timeout, continue-on-failure (`when: always`). Wait-for-check steps: [3.0] (moved from 2.0).
 - **FR-41** [2.0] Procedure runs as a recorded state machine; dry-run; cancel; resume after control-plane restart.
-- **FR-42** [2.0] Schedules (interval or daily time) and event triggers (alert fired) with an automation policy
-  that must explicitly allow operate/disruptive actions; rate limit and cooldown.
+- **FR-42** [2.0] Schedules (interval) and event triggers (alert fired) with an automation policy that must
+  explicitly allow operate/disruptive actions; rate limit (runs per hour, never overlapping). Daily-time schedules
+  and a cooldown after a failed run: [3.0] (moved from 2.0).
 
 ### Incidents and dependencies
 - **FR-50** [2.0] Incidents with severity, status (open/acknowledged/resolved), affected resources, timeline
