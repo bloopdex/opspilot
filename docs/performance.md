@@ -30,8 +30,7 @@ second for 120 s after a 20 s warm-up.
 | Resident memory (working set) | mean 15.7 MiB, max 15.8 MiB (16.6 MB) | < 20 MB |
 | CPU | 0.03 % of one core | < 1 % |
 
-Not measured: Linux (the agent's main platform). On Linux the figure is RSS rather than the Windows working set;
-expect it to be of the same order, and measure before relying on it.
+Linux and macOS: see "Linux and macOS (hosted runners)" below (Linux: 6.0 MiB RSS, 0.01 % CPU on a hosted runner).
 
 ## NFR-4: control plane with 200 agents
 
@@ -76,6 +75,27 @@ records; at these sizes it is well under a second.
 The `bench` workflow (`.github/workflows/bench.yml`, run by hand) runs the same three tests on GitHub's
 ubuntu-24.04 and macos-15 runners. These are shared virtual machines: compare a run only with runs on the same runner
 image, not with the Windows figures above.
+
+Run 52179026071, 2026-12-27, release build of `2d5f312` (4.1.0), default durations. All three tests passed on both.
+
+| | ubuntu-24.04 runner | macos-15 runner |
+|---|---|---|
+| Machine (as reported) | Ubuntu 24.04, Intel Xeon Platinum 8370C (4 logical CPUs), 16 GiB | macOS 15.8.3, Apple M1 (Virtual) (3 logical CPUs), 7 GiB |
+| NFR-3 agent idle, RSS mean / max | 6.0 / 6.0 MiB | 8.3 / 8.9 MiB |
+| NFR-3 agent idle, CPU | 0.01 % of one core | 0.15 % of one core |
+| NFR-4 200 agents, operator GET p50 / p95 / p99 ms | 1.3 / **6.6** / 6.8 (712 requests) | 2.1 / **13.1** / 18.3 (531 requests) |
+| NFR-4 job delivery p95 ms | 2.1 | 20.2 |
+| NFR-4 agent heartbeat p95 ms | 1.8 | 12.7 |
+| NFR-4 server RSS mean / max, CPU | 37.2 / 40.3 MiB, 1.8 % | 44.2 / 46.2 MiB, 2.3 % |
+| NFR-4 jobs queued / results / errors | 59 / 59 / 0 | 56 / 56 / 0 |
+| 20,002 audit records: `GET /audit/verify` | 32 ms | 28 ms |
+| `verify-audit` offline | 30 ms | 32 ms |
+| `backup` (running) | 46 ms | 57 ms |
+| `restore` | 63 ms | 85 ms |
+| `verify-audit` of the restored copy | 30 ms | 37 ms |
+
+On Linux the memory figure is RSS; on Windows (above) it is the working set. Both requirements (agent under 20 MB
+and 1 % CPU; operator p95 under 100 ms) are met on both runners.
 
 ## What these numbers do not cover
 
