@@ -33,10 +33,14 @@ wait_for() { # wait_for <description> <command...>: up to 60 s
   fail "timed out waiting for: $what"
 }
 cli() { "$new/opspilot" "$@"; }
-api() { # api <METHOD> <path> [json]: the API with the CLI's stored token
-  local token; token=$(jq -r .token "$OPSPILOT_CONFIG")
-  curl -sf --cacert "$work/ca.pem" -H "authorization: Bearer $token" -H 'content-type: application/json' \
-    -X "$1" "$url/api/v1$2" ${3:+-d "$3"}
+api() { # api <METHOD> <path> [json]: the API with the CLI's stored token; on an error, prints its body
+  local token out; token=$(jq -r .token "$OPSPILOT_CONFIG")
+  if ! out=$(curl -sS --fail-with-body --cacert "$work/ca.pem" -H "authorization: Bearer $token" \
+    -H 'content-type: application/json' -X "$1" "$url/api/v1$2" ${3:+-d "$3"}); then
+    echo "api $1 $2: $out" >&2
+    return 22
+  fi
+  printf '%s\n' "$out"
 }
 agent_status() { api GET "/servers/$sid" | jq -r .agent.status; }
 agent_online() { [ "$(agent_status)" = online ]; }
@@ -314,7 +318,7 @@ channel=$(api POST /channels '{"name":"ops-hook","kind":"webhook","url":"http://
 proc=$(api POST /procedures '{"name":"restart-demo-web","steps":[
   {"name":"restart","server":"host-2","action":"service.restart","params":{"unit":"demo-web.service"}},
   {"name":"wait","wait_for_check":"demo-web","timeout_secs":60}]}' | jq -r .id)
-rule=$(api POST /alert-rules "{\"name\":\"demo-web down\",\"kind\":\"check\",\"check_id\":$check,\"severity\":\"major\",\"open_incident\":true,\"channels\":[$channel]}" | jq -r .id)
+rule=$(api POST /alert-rules "{\"name\":\"demo-web-down\",\"kind\":\"check\",\"check_id\":$check,\"severity\":\"major\",\"open_incident\":true,\"channels\":[$channel]}" | jq -r .id)
 api POST /automations "{\"name\":\"heal-demo-web\",\"procedure_id\":$proc,\"trigger\":\"alert\",\"alert_rule_id\":$rule,\"allowed_classes\":[\"observe\",\"operate\",\"disruptive\"],\"enabled\":true,\"confirm\":\"heal-demo-web\"}" >/dev/null
 alert_status() { api GET "/alerts?rule_id=$rule" | jq -r '.items[0].status'; }
 alert_is() { [ "$(alert_status)" = "$1" ]; }
