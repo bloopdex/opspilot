@@ -6,6 +6,56 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+## 4.1.0 — 2026-12-27
+
+Production readiness after 4.0: audit verification in the dashboard, a control-plane installer, the Linux install
+path tested under real systemd, macOS in CI, and the fixes from a new security review. No database or protocol change.
+
+### Added
+
+- **Audit → Integrity** in the dashboard (admin): verify the chain now, or against an anchor noted earlier. It shows
+  the records checked and the current anchor, the first broken record with its details, an anchor whose record is gone
+  or differs, and when the log was last verified. A failed request says that nothing was verified.
+- `GET /api/v1/audit/verify` returns `anchor_status` (`matches`, `differs`, `missing`) and `verified_at`, and records
+  each verification in the audit log (`audit_verify`, outcome `ok` or `broken`).
+- `packaging/install-server.sh`: installs or upgrades the control plane under systemd as its own user
+  (`opspilot-server`). It never overwrites `server.env`, keeps a changed unit as `.bak`, and never starts or restarts
+  the service.
+- CI: ShellCheck on every script; the test suites on macOS 15 (arm64); the Linux install path under real systemd on a
+  disposable runner (`scripts/test-linux-install.sh`): install 4.0.0 as it was documented, upgrade, restarts, backup,
+  rollback with restore, key rotation, revocation, replacing a server's agent, uninstalling, a fresh install, and a
+  failing service recovered by an automation (check, alert, incident, webhook, restart through sudo). Every release
+  archive is smoke-tested before publishing (`scripts/smoke-archive.sh`).
+- The CLI takes `--ca-file` (or `OPSPILOT_CA_FILE`) for a private CA; `login` keeps it.
+- Timings for audit verification, backup and restore (`audit_backup_restore_durations` in the load tests), and a
+  manual `bench` workflow for Linux and macOS runners ([docs/performance.md](docs/performance.md)).
+- `scripts/gen-openapi.mjs` regenerates `docs/openapi.json`; uninstall steps for the control plane; troubleshooting
+  for the installers and the CLI.
+
+### Changed
+
+- The systemd unit runs the control plane as `opspilot-server`, no longer as the agent's `opspilot` user. Upgrading
+  needs a few commands ([docs/upgrading.md](docs/upgrading.md#410)).
+- A check's default timeout is 10 s or the interval minus one, whichever is shorter, so `--interval 10` works alone.
+- `install-agent.sh` refuses service names that are not plain unit names, checks for systemd and the binary, and says
+  when it upgraded a running agent.
+
+### Fixed
+
+- Two audit verifications on different servers in one process refused each other (409); a verification dropped
+  mid-way (client gone) could leave every later one refused until a restart.
+
+### Security
+
+- A review of 4.0.0 found two high, two low-medium and five low issues, all fixed with regression tests: the control
+  plane and agent shared a user, so a compromised agent could read the signing key; an operator could change or delete
+  a check behind an administrator's automation (now admin only); incident timelines showed group-scoped users events
+  from other servers; the agent key on Windows was readable by local users (data directories are now owner-only on
+  Windows too); scoped users could write resources outside their groups; API tokens survived a password change or
+  reset; the CLI sent credentials over plain http to other machines (now refused); proxy environment variables could
+  route checks past the address guard (now ignored); data directories took the default umask. Details:
+  [docs/threat-model.md](docs/threat-model.md#security-review-41).
+
 ## 4.0.0 — 2026-12-27
 
 Hardened, documented and measured: a tamper-evident audit log, backup and restore, an OpenAPI description, upgrade

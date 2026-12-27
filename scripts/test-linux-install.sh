@@ -15,7 +15,7 @@ new=$(cd "${2:?usage: test-linux-install.sh <old-version> <new-archive-dir>}" &&
 work=$(mktemp -d)
 on_exit() {
   local rc=$?
-  [ "$rc" -eq 0 ] || sudo journalctl -u opspilot-server -u opspilot-agent --no-pager -n 80 || true
+  [ "$rc" -eq 0 ] || sudo journalctl -u caddy -u opspilot-server -u opspilot-agent --no-pager -n 80 || true
   jobs -p | xargs -r kill 2>/dev/null || true
   rm -rf "$work"
   exit "$rc"
