@@ -5,17 +5,18 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 
 | Field | Value |
 |---|---|
-| Target version | 4.0.0 |
-| Current version | 4.0.0 (released; the target version) |
-| Lifecycle stage (SoT §15) | MAINTENANCE (4.0.0 target reached) |
-| Current phase | none open: all four planned releases are published |
+| Target version | 4.0.0 (reached); post-release maintenance release 4.1.0 |
+| Current version | 4.1.0 (released) |
+| Lifecycle stage (SoT §15) | MAINTENANCE |
+| Current phase | none open: the post-4.0 production-readiness cycle is complete |
 | Branch | `main` |
 | Repository | https://github.com/bloopdex/opspilot (public) |
-| Latest release | v4.0.0, 2026-12-27T13:20:28Z: tag on `ae7e6c2`, release run 52113433086 (CI gate, 3 archives, checksums, image all succeeded), https://github.com/bloopdex/opspilot/releases/tag/v4.0.0 (Linux archive checked against SHA256SUMS), image `ghcr.io/bloopdex/opspilot:4.0.0` (`sha256:206ef8ec…`, manifest fetched anonymously: 200) |
-| Release before | v3.0.0, 2026-12-27T12:30:54Z: tag on `bf84422`, release run 52107519260 (CI gate, 3 archives, checksums, image all succeeded), https://github.com/bloopdex/opspilot/releases/tag/v3.0.0 (Linux and Windows archives checked against SHA256SUMS), image `ghcr.io/bloopdex/opspilot:3.0.0` (`sha256:951ead2f…`, manifest fetched anonymously: 200) |
+| Latest release | v4.1.0, 2026-12-27T22:30:29Z: annotated tag on `0fc591b` (main; PR #1 merged as `2d5f312`), release run 52180294077 (CI gate incl. linux-install, archives for 3 OSes each smoke-tested, checksums, image, GitHub release all succeeded), https://github.com/bloopdex/opspilot/releases/tag/v4.1.0; all 3 archives downloaded and checked against SHA256SUMS, Windows binaries report 4.1.0; image `ghcr.io/bloopdex/opspilot:4.1.0` = `4.1` = `latest` (`sha256:f2dba6e6…`, manifest fetched anonymously: 200) |
+| Release before | v4.0.0, 2026-12-27T13:20:28Z: tag on `ae7e6c2`, release run 52113433086 (CI gate, 3 archives, checksums, image all succeeded), https://github.com/bloopdex/opspilot/releases/tag/v4.0.0 (Linux archive checked against SHA256SUMS), image `ghcr.io/bloopdex/opspilot:4.0.0` (`sha256:206ef8ec…`, manifest fetched anonymously: 200) |
+| Earlier release (3.0) | v3.0.0, 2026-12-27T12:30:54Z: tag on `bf84422`, release run 52107519260 (CI gate, 3 archives, checksums, image all succeeded), https://github.com/bloopdex/opspilot/releases/tag/v3.0.0 (Linux and Windows archives checked against SHA256SUMS), image `ghcr.io/bloopdex/opspilot:3.0.0` (`sha256:951ead2f…`, manifest fetched anonymously: 200) |
 | Earlier release | v2.0.0, 2026-12-27T11:18:56Z: tag on `b0c904e`, release run 52099570937 (CI gate, 3 archives, checksums, image all succeeded), https://github.com/bloopdex/opspilot/releases/tag/v2.0.0 (Linux archive checked against SHA256SUMS), image `ghcr.io/bloopdex/opspilot:2.0.0` (`sha256:293d321f…`, manifest fetched anonymously: 200) |
 | Previous release | v1.0.0, 2026-12-27: tag on `2cb16b3`, release run 52091648948, https://github.com/bloopdex/opspilot/releases/tag/v1.0.0 (3 archives + SHA256SUMS; Linux archive checked against it), image `ghcr.io/bloopdex/opspilot:1.0.0` (`sha256:806a47f6…`, pulled anonymously) |
-| Last updated | 2026-12-27 |
+| Last updated | 2026-12-27 (4.1.0) |
 
 ## Phases
 
@@ -64,7 +65,26 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 CI on GitHub runs the same Rust suites on ubuntu-24.04 and windows-2025 (identical counts), the web suites, and
 builds and smoke-tests the container (non-root, health check).
 
-**Not yet verified:** macOS builds, systemd units and `install-agent.sh` on a real host, service control through
+## Post-4.0 cycle (4.1.0)
+
+Baseline: `docs/project/POST-4.0-BASELINE.md`. Report: `docs/project/FINAL-PRODUCTION-READINESS-REPORT.md`.
+Scenarios A–F: `docs/project/OPERATIONAL-SCENARIOS.md`.
+
+| Gate (2026-12-27) | Result |
+|---|---|
+| Local, Windows 11 | fmt, clippy `-D warnings`, cargo deny clean; agent 10, cli 3, core 18, server 54, e2e 1; eslint, tsc, vitest 21, Playwright 1 |
+| CI on `2d5f312` (run 52179013631) and the tag (release run 52180294077) | lint (incl. ShellCheck), tests on ubuntu-24.04, windows-2025, macos-15, web, supply-chain, docker, linux-install (`LINUX-INSTALL-OK`) all succeeded |
+| Release candidate (run 52179055624) | `ARCHIVE-SMOKE-OK 4.1.0` on Darwin arm64, Linux x86_64, Windows x86_64 |
+| Bench (run 52179026071) | Linux and macOS runners: NFR-3 and NFR-4 met (docs/performance.md) |
+
+Failures and fixes (4.1): the audit verification flag was process-wide (parallel servers got 409; now per server,
+with a drop guard); `--interval 10` refused by the default timeout; the 4.0 → 4.1 pre-upgrade backup ran as the wrong
+user and `backup` reported the permission error as a missing file; systemd's start limit in the test's quick
+restarts; docs/api.md named the incident timeline `events`; one Windows CI flake (run 52177894062, connection aborted
+in the real-process test, passed on rerun; not retried in code). The 4.1 security review's nine findings: see
+Security findings.
+
+**Before 4.1 (now done):** macOS builds, systemd units and `install-agent.sh` on a real host, service control through
 sudo or a real Windows service. Performance is measured on Windows only (docs/performance.md: agent 15.7 MiB and
 0.03 % CPU idle; 200 agents with operator GET p95 12.8 ms).
 
@@ -128,6 +148,9 @@ all fixed with tests (`review_findings_stay_fixed`, `a_trickling_server_cannot_h
 Details: `docs/threat-model.md` § Security review (3.0); its hardening suggestions are applied or listed as
 residual risks.
 
+An independent review after 4.0.0 (2026-12-27) confirmed nine findings (two High, two Low-medium, five Low), all
+fixed with regression tests in 4.1.0. Details: `docs/threat-model.md` § Security review (4.1).
+
 An independent review of 4.0 (2026-12-27) confirmed eight findings (two Medium, one Medium-low, one Low-medium, four
 Low), all in backup, restore and verification, all fixed with tests. Details: `docs/threat-model.md` § Security
 review (4.0).
@@ -147,6 +170,6 @@ review (4.0).
 
 ## Next action
 
-None required: 4.0.0 is released. Open items for a later version: run the agent on macOS in CI, measure
-performance on Linux, test systemd and the installer on a real host, shellcheck `scripts/`, and a verify button on
-the dashboard Audit page (verification is API and CLI only). Applying the SoT proposal is for the SoT owner.
+None required: 4.1.0 is released; no v5 is planned. Open follow-ups (not started): a native Windows service installer;
+the Linux install test on a second distribution; an install on one of the owner's servers (needs their
+authorization); a trademark check on the name. Applying the SoT proposal is for the SoT owner.

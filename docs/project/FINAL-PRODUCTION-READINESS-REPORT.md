@@ -88,8 +88,15 @@ verify 28 ms, backup 57 ms, restore 85 ms. NFR-3 and NFR-4 are met on all three.
 
 ## Deployment
 
-See the release record in PROJECT-EXECUTION-STATE.md: tag, release run, archives with checksums verified after
-download, container image. Nothing was installed on any real server: real hosts need the owner's authorization.
+- **v4.1.0** published 2026-12-27T22:30:29Z (not a draft): annotated tag on `0fc591b`, release run 52180294077
+  (every CI gate including `linux-install`, three archive builds each smoke-tested, checksums, image, GitHub release).
+  https://github.com/bloopdex/opspilot/releases/tag/v4.1.0
+- Verified after publishing: all three archives downloaded and matched against `SHA256SUMS`; the Windows binaries
+  report 4.1.0; the Linux archive holds the installer and the dashboard; `ghcr.io/bloopdex/opspilot:4.1.0`, `4.1` and
+  `latest` resolve anonymously to `sha256:f2dba6e6…`.
+- A release-candidate run before tagging (52179055624) passed the same pipeline without publishing.
+- v4.0.0 is unchanged (still published with its four assets).
+- Nothing was installed on any real server: real hosts need the owner's authorization.
 
 ## Reusable capabilities
 
