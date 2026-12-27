@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, Ban, CircleDashed, Clock, Loader2, PauseCircle, X, XCircle } from "lucide-react";
-import type { ApiError, Class } from "../lib/api";
+import type { ApiError, Class, Impact, Severity } from "../lib/api";
 
 export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
   useEffect(() => {
@@ -53,12 +53,23 @@ const STATUS: Record<string, { label: string; cls: string; Icon: typeof CheckCir
   up: { label: "Up", cls: "bg-ok-soft text-ok", Icon: CheckCircle2 },
   down: { label: "Down", cls: "bg-bad-soft text-bad", Icon: XCircle },
   unknown: { label: "Unknown", cls: "bg-surface-2 text-muted", Icon: CircleDashed },
+  // runs and approvals
+  running: { label: "Running", cls: "bg-accent-soft text-accent", Icon: Loader2, spin: true },
+  pending_approval: { label: "Waiting for approval", cls: "bg-warn-soft text-warn", Icon: Clock },
+  pending: { label: "Pending", cls: "bg-warn-soft text-warn", Icon: Clock },
+  approved: { label: "Approved", cls: "bg-ok-soft text-ok", Icon: CheckCircle2 },
+  // alerts and incidents
+  firing: { label: "Firing", cls: "bg-bad-soft text-bad", Icon: AlertTriangle },
+  resolved: { label: "Resolved", cls: "bg-ok-soft text-ok", Icon: CheckCircle2 },
+  open: { label: "Open", cls: "bg-bad-soft text-bad", Icon: AlertTriangle },
+  acknowledged: { label: "Acknowledged", cls: "bg-warn-soft text-warn", Icon: Clock },
 };
 
 /** A status as icon + text (never color alone). */
-export function StatusBadge({ status }: { status: string | null | undefined }) {
+export function StatusBadge({ status, label }: { status: string | null | undefined; label?: string }) {
   if (!status) return <span className="text-sm text-muted">—</span>;
-  const s = STATUS[status] ?? { label: status.replaceAll("_", " "), cls: "bg-surface-2 text-muted", Icon: AlertTriangle };
+  const base = STATUS[status] ?? { label: status.replaceAll("_", " "), cls: "bg-surface-2 text-muted", Icon: AlertTriangle };
+  const s = label ? { ...base, label } : base;
   return (
     <span className={`badge ${s.cls}`}>
       <s.Icon aria-hidden size={13} className={s.spin ? "animate-spin" : ""} />
@@ -290,3 +301,26 @@ export function bytes(n: number | null | undefined): string {
 }
 
 export const pct = (n: number | null | undefined) => (n === null || n === undefined || !Number.isFinite(n) ? "—" : `${n.toFixed(n < 10 ? 1 : 0)} %`);
+
+const SEVERITY: Record<Severity, string> = { minor: "bg-surface-2 text-muted", major: "bg-warn-soft text-warn", critical: "bg-bad-soft text-bad" };
+
+export function SeverityBadge({ value }: { value: Severity }) {
+  return <span className={`badge ${SEVERITY[value]}`}>{value.charAt(0).toUpperCase() + value.slice(1)}</span>;
+}
+
+/** What an action may affect, from the dependency model, with the reason for each. */
+export function ImpactList({ items }: { items: Impact[] | undefined }) {
+  if (!items?.length) return null;
+  return (
+    <div className="rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm">
+      <p className="font-medium text-warn">May affect {items.length === 1 ? "1 resource" : `${items.length} resources`}:</p>
+      <ul className="mt-1 list-disc space-y-0.5 pl-5">
+        {items.map((i) => (
+          <li key={i.id}>
+            <strong>{i.name}</strong> <span className="text-muted">({i.kind})</span>: {i.why}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

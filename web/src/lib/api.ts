@@ -209,6 +209,8 @@ export interface Execution {
   cancelled_by: string | null;
   expires_at: string;
   duration_ms: number | null;
+  run_id: number | null;
+  incident_id: number | null;
   stdout?: string | null;
   stderr?: string | null;
   data?: unknown;
@@ -234,4 +236,208 @@ export interface Check {
   last_error: string | null;
   consecutive_failures: number;
   created_at: string;
+}
+
+// ------------------------------------------------------------------------------------------------ 2.0
+
+export interface Impact {
+  id: number;
+  name: string;
+  kind: string;
+  why: string;
+  direct: boolean;
+}
+
+export type When = "success" | "failure" | "always";
+
+export interface Step {
+  name: string;
+  server: string;
+  action: string;
+  params: Record<string, unknown>;
+  when: When;
+  retries: number;
+  retry_delay_secs: number;
+  timeout_secs: number | null;
+}
+
+export interface ProcedureSummary {
+  id: number;
+  name: string;
+  description: string;
+  version: number;
+  requires_approval: boolean;
+  updated_at: string;
+  steps: number;
+  last_run_at: string | null;
+}
+
+export interface Procedure {
+  id: number;
+  name: string;
+  description: string;
+  version: number;
+  shown_version: number;
+  requires_approval: boolean;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  steps: Step[];
+  versions: { version: number; created_by: string; created_at: string }[];
+  automations: { id: number; name: string; version: number; enabled: boolean }[];
+}
+
+export interface PlanStep {
+  step: number;
+  name: string;
+  server: string;
+  action: string;
+  when: When;
+  would: string;
+  retries: number;
+  ok: boolean;
+  summary?: string;
+  class?: Class;
+  impact?: Impact[];
+  error?: string;
+}
+
+export interface Plan {
+  procedure: { id: number; name: string; version: number };
+  steps: PlanStep[];
+  highest_class: Class;
+  required_role: Role;
+  needs_approval: boolean;
+  needs_confirmation: boolean;
+  can_start: boolean;
+  problems: string[];
+  note: string;
+}
+
+export type RunStatus = "pending_approval" | "running" | "succeeded" | "failed" | "cancelled" | "rejected";
+
+export interface RunEvent {
+  at: string;
+  step: number | null;
+  kind: string;
+  message: string;
+  execution_id: number | null;
+}
+
+export interface Run {
+  id: number;
+  procedure: { id: number | null; name: string; version: number };
+  status: RunStatus;
+  requested_by: string;
+  trigger: string;
+  reason: string | null;
+  decision: string;
+  incident_id: number | null;
+  automation_id: number | null;
+  current_step: number;
+  step_count: number;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  cancelled_by: string | null;
+  steps?: Step[];
+  events?: RunEvent[];
+  executions?: { id: number; server: string; summary: string; status: ExecStatus; class: Class }[];
+}
+
+export interface Approval {
+  id: number;
+  kind: "execution" | "run";
+  run_id: number | null;
+  request: { server_id: number; action: string; params: Record<string, unknown>; reason: string | null; decision: string } | null;
+  class: Class;
+  summary: string;
+  requested_by: string;
+  required_role: Role;
+  status: "pending" | "approved" | "rejected" | "expired";
+  created_at: string;
+  expires_at: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  note: string | null;
+  execution_id: number | null;
+}
+
+export interface Automation {
+  id: number;
+  name: string;
+  procedure: { id: number; name: string; current_version: number };
+  version: number;
+  trigger: "schedule" | "alert";
+  interval_minutes: number | null;
+  alert_rule_id: number | null;
+  allowed_classes: Class[];
+  max_runs_per_hour: number;
+  enabled: boolean;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_result: string | null;
+  created_by: string;
+}
+
+export type Severity = "minor" | "major" | "critical";
+
+export interface AlertRule {
+  id: number;
+  name: string;
+  kind: "metric" | "check" | "agent_offline";
+  server: { id: number; name: string | null } | null;
+  metric: "cpu" | "memory" | "disk" | "swap" | "load1" | null;
+  op: ">" | "<" | null;
+  threshold: number | null;
+  for_secs: number;
+  check: { id: number; name: string | null } | null;
+  severity: Severity;
+  open_incident: boolean;
+  enabled: boolean;
+  firing: number;
+}
+
+export interface Alert {
+  id: number;
+  rule: { id: number; name: string };
+  subject: string;
+  server_id: number | null;
+  severity: Severity;
+  status: "firing" | "resolved";
+  message: string;
+  value: number | null;
+  started_at: string;
+  resolved_at: string | null;
+  incident_id: number | null;
+}
+
+export interface Incident {
+  id: number;
+  title: string;
+  severity: Severity;
+  status: "open" | "acknowledged" | "resolved";
+  summary: string;
+  opened_by: string;
+  created_at: string;
+  acknowledged_at: string | null;
+  acknowledged_by: string | null;
+  resolved_at: string | null;
+  resolved_by: string | null;
+  timeline?: { at: string; actor: string | null; kind: string; message: string; ref_id: number | null }[];
+  resources?: { id: number; name: string; kind: string }[];
+  alerts?: { id: number; rule: string; subject: string; status: string; message: string }[];
+  executions?: { id: number; server: string; summary: string; status: ExecStatus }[];
+  runs?: { id: number; procedure: string; version: number; status: RunStatus }[];
+}
+
+export interface Resource {
+  id: number;
+  name: string;
+  kind: "application" | "database" | "cache" | "worker" | "external" | "service";
+  server: { id: number; name: string | null } | null;
+  unit: string | null;
+  description: string;
+  dependents: number;
+  depends_on: { id: number; name: string; source: string; note: string }[];
 }

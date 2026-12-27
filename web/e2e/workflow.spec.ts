@@ -1,6 +1,6 @@
 // The dashboard end to end, in a real browser against a real control plane and a real agent process: setup,
 // adding a server, enrollment from the dashboard, live metrics, observe actions with their output, a refused
-// action, the emergency stop, a check, an API token and revocation (the agent exits with code 3). Every page is
+// action, the emergency stop, a check, a procedure run, an alert that opens an incident, an API token and revocation (the agent exits with code 3). Every page is
 // scanned with axe (WCAG 2.1 AA) in the light and dark themes.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -141,9 +141,75 @@ test("an administrator enrolls a server and operates it from the dashboard", asy
   await page.goto("/checks");
   await axe(page, "checks");
 
+  // ---- 2.0: a procedure, reviewed as a dry run, then run through the real agent
+  await page.goto("/procedures");
+  await axe(page, "empty procedures");
+  await page.getByRole("button", { name: "New procedure" }).click();
+  const pd = page.getByRole("dialog", { name: "New procedure" });
+  await pd.getByLabel("Name").fill("read-app-log");
+  await pd.getByLabel("Steps (JSON)").fill(
+    JSON.stringify([
+      { name: "Tail the log", server: "local-1", action: "logs.tail", params: { source: "app" } },
+      { name: "Info if it failed", server: "local-1", action: "system.info", params: {}, when: "failure" },
+    ]),
+  );
+  await pd.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "read-app-log", level: 1 })).toBeVisible();
+  await axe(page, "procedure detail");
+  await page.getByRole("button", { name: "Review run…" }).click();
+  const rd = page.getByRole("dialog", { name: "Run read-app-log v1" });
+  await expect(rd).toContainText("Tail the log");
+  await axe(page, "run review");
+  await rd.getByRole("button", { name: "Start run" }).click();
+  await expect(page).toHaveURL(/\/runs\/\d+$/);
+  await expect(page.getByText("Succeeded", { exact: true }).first()).toBeVisible({ timeout: 45_000 });
+  await expect(page.getByText(/skipped/).first()).toBeVisible();
+  await axe(page, "run detail");
+  await page.goto("/runs");
+  await axe(page, "runs");
+  await page.goto("/approvals");
+  await expect(page.getByText("Nothing waits for approval")).toBeVisible();
+  await axe(page, "approvals");
+
+  // ---- 2.0: a resource on the server, an alert rule that always fires, and the incident it opens
+  await page.goto("/resources");
+  await page.getByRole("button", { name: "Add resource" }).click();
+  const resd = page.getByRole("dialog", { name: "Add a resource" });
+  await resd.getByLabel("Name").fill("app");
+  await resd.getByLabel("Runs on (optional)").selectOption({ label: "local-1" });
+  await resd.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Resources" })).toContainText("app");
+  await axe(page, "resources");
+  await page.goto("/alerts");
+  await page.getByRole("button", { name: "New rule" }).click();
+  const ad = page.getByRole("dialog", { name: "New alert rule" });
+  await ad.getByLabel("Name").fill("cpu-always");
+  await ad.getByLabel("Threshold").fill("-1");
+  await ad.getByLabel("For (seconds)").fill("0");
+  await ad.getByLabel("Open an incident when it fires").check();
+  await ad.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Alert rules" })).toContainText("cpu-always");
+  await expect(async () => {
+    await page.reload();
+    await expect(page.getByRole("region", { name: "Alerts" })).toContainText("cpu-always", { timeout: 1000 });
+  }).toPass({ timeout: 45_000 });
+  await axe(page, "alerts");
+  await page.goto("/incidents");
+  await page.getByRole("region", { name: "Incidents" }).getByRole("link").first().click();
+  await expect(page.getByRole("heading", { name: /^Incident #\d+: / })).toBeVisible();
+  await expect(page.getByRole("listitem").filter({ hasText: "app (application)" })).toBeVisible();
+  await page.getByRole("button", { name: "Acknowledge" }).click();
+  await expect(page.getByText("Acknowledged", { exact: true }).first()).toBeVisible();
+  await axe(page, "incident detail");
+  await page.goto("/alerts");
+  await page.getByRole("button", { name: "Delete rule cpu-always" }).click();
+  await expect(page.getByRole("region", { name: "Alert rules" })).toHaveCount(0);
+  await page.goto("/automations");
+  await axe(page, "automations");
+
   // ---- executions history, audit, account with an API token
   await page.goto("/executions");
-  await expect(page.getByRole("link", { name: /logs.tail source=app/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /logs.tail source=app/ }).first()).toBeVisible();
   await axe(page, "executions");
   await page.goto("/audit");
   await expect(page.getByText("emergency_stop_on")).toBeVisible();

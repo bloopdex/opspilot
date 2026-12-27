@@ -1,8 +1,8 @@
 import { Link } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { OctagonX, Server } from "lucide-react";
-import { get } from "../lib/api";
-import { Card, Empty, ErrorNote, Loading, PageHeader, Stat, StatusBadge, Time } from "../components/ui";
+import { get, type Severity } from "../lib/api";
+import { Card, Empty, ErrorNote, Loading, PageHeader, SeverityBadge, Stat, StatusBadge, Time } from "../components/ui";
 
 interface ExecItem {
   id: number;
@@ -20,6 +20,10 @@ interface Overview {
   checks: { up: number; down: number; unknown: number; failing: { id: number; name: string; target: string; error: string | null; since: string | null }[] };
   executions: { active: ExecItem[]; recent_failures: ExecItem[]; last_24h: { total: number; succeeded: number } };
   emergency_stop: string | null;
+  alerts: { id: number; rule: string; subject: string; severity: Severity; message: string; since: string; incident_id: number | null }[];
+  incidents: { id: number; title: string; severity: Severity; status: string; created_at: string }[];
+  pending_approvals: number;
+  running_runs: number;
 }
 
 function ExecList({ items, empty }: { items: ExecItem[]; empty: string }) {
@@ -79,7 +83,52 @@ export function Overview() {
               <Stat label="Executions, last 24 h" value={`${o.executions.last_24h.succeeded} / ${o.executions.last_24h.total}`} hint="succeeded / requested" />
             </div>
           )}
+          {(o.pending_approvals > 0 || o.running_runs > 0) && (
+            <p className="rounded-lg bg-surface-2 px-3 py-2 text-sm">
+              {o.pending_approvals > 0 && (
+                <>
+                  <Link to="/approvals">{o.pending_approvals} request(s) wait for approval</Link>.{" "}
+                </>
+              )}
+              {o.running_runs > 0 && <Link to="/runs">{o.running_runs} procedure run(s) in progress</Link>}
+            </p>
+          )}
           <div className="grid gap-6 lg:grid-cols-2">
+            <Card title="Firing alerts">
+              {!o.alerts.length ? (
+                <p className="text-sm text-muted">Nothing is firing.</p>
+              ) : (
+                <ul className="divide-y divide-border">
+                  {o.alerts.map((a) => (
+                    <li key={a.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                      <span>
+                        <SeverityBadge value={a.severity} /> {a.message}
+                      </span>
+                      {a.incident_id && <Link to={`/incidents/${a.incident_id}`}>incident #{a.incident_id}</Link>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+            <Card title="Open incidents">
+              {!o.incidents.length ? (
+                <p className="text-sm text-muted">No open incident.</p>
+              ) : (
+                <ul className="divide-y divide-border">
+                  {o.incidents.map((i) => (
+                    <li key={i.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                      <Link to={`/incidents/${i.id}`}>
+                        #{i.id} {i.title}
+                      </Link>
+                      <span className="flex gap-1">
+                        <SeverityBadge value={i.severity} />
+                        <StatusBadge status={i.status} />
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
             <Card title="Needs attention">
               {!o.attention.length ? (
                 <p className="text-sm text-muted">No server needs attention.</p>

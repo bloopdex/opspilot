@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { buildParams, RunAction } from "./Executions";
 import type { Action, Server } from "../lib/api";
 
@@ -80,6 +80,37 @@ describe("RunAction", () => {
     fireEvent.click(go);
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0]!.body).toMatchObject({ server_id: 7, action: "service.restart", params: { unit: "nginx.service" }, confirm: "web-01" });
+  });
+});
+
+describe("RunAction with an approval policy", () => {
+  it("sends the user to Approvals when the request is held, not to an execution", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.endsWith("/actions")) return new Response(JSON.stringify({ items: CATALOG }), { status: 200 });
+        return new Response(JSON.stringify({ approval: { id: 5, status: "pending" } }), { status: 202 });
+      }),
+    );
+    function Where() {
+      const l = useLocation();
+      return <p>at {l.pathname + l.search}</p>;
+    }
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/servers/7"]}>
+          <Routes>
+            <Route path="/servers/7" element={<RunAction server={server} />} />
+            <Route path="*" element={<Where />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const select = await screen.findByLabelText("Action");
+    await waitFor(() => expect(select.querySelectorAll("option")).toHaveLength(3));
+    fireEvent.change(select, { target: { value: "system.info" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    expect(await screen.findByText("at /approvals?held=5")).toBeTruthy();
   });
 });
 

@@ -2,9 +2,9 @@ import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, Play, SquareTerminal } from "lucide-react";
-import { FINISHED, get, post, type Action, type ActionParam, type Class, type Execution, type ExecStatus, type Page, type Server } from "../lib/api";
+import { FINISHED, get, post, type Action, type ActionParam, type Approval, type Class, type Execution, type ExecStatus, type Impact, type Page, type Server } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { Card, ClassBadge, ConfirmDialog, Empty, ErrorNote, Field, Loading, Modal, PageHeader, StatusBadge, Time } from "../components/ui";
+import { Card, ClassBadge, ConfirmDialog, Empty, ErrorNote, Field, ImpactList, Loading, Modal, PageHeader, StatusBadge, Time } from "../components/ui";
 
 export function ExecutionsTable({ items, showServer = true }: { items: Execution[]; showServer?: boolean }) {
   if (!items.length) return <Empty icon={<SquareTerminal size={28} aria-hidden />} title="No executions" />;
@@ -175,6 +175,16 @@ export function ExecutionDetail() {
             <Fact k="Requested by">{e.requested_by}</Fact>
             <Fact k="Reason">{e.reason ?? <span className="text-muted">none given</span>}</Fact>
             <Fact k="Control-plane decision">{e.decision}</Fact>
+            {e.run_id && (
+              <Fact k="Procedure run">
+                <Link to={`/runs/${e.run_id}`}>Run #{e.run_id}</Link>
+              </Fact>
+            )}
+            {e.incident_id && (
+              <Fact k="Incident">
+                <Link to={`/incidents/${e.incident_id}`}>Incident #{e.incident_id}</Link>
+              </Fact>
+            )}
             <Fact k="Job">
               <code className="text-xs">{e.job_id}</code>
             </Fact>
@@ -257,8 +267,16 @@ export function RunAction({ server }: { server: Server }) {
   const command = action?.name === "command.run" ? caps?.commands.find((c) => c.name === values.name) : undefined;
   const cls: Class | undefined = command?.class ?? action?.class;
   const run = useMutation({
-    mutationFn: (confirm?: string) => post<Execution>("/executions", { server_id: server.id, action: name, params: action ? buildParams(action, values, args) : {}, reason, confirm }),
-    onSuccess: (e) => nav(`/executions/${e.id}`),
+    mutationFn: (confirm?: string) =>
+      post<Execution | { approval: Approval }>("/executions", { server_id: server.id, action: name, params: action ? buildParams(action, values, args) : {}, reason, confirm }),
+    // A request the approval policy holds is not an execution yet: it waits on the Approvals page.
+    onSuccess: (e) => nav("approval" in e ? `/approvals?held=${e.approval.id}` : `/executions/${e.id}`),
+  });
+  const unit = action?.name.startsWith("service.") ? values.unit : undefined;
+  const impact = useQuery({
+    queryKey: ["impact", server.id, name, unit],
+    queryFn: () => get<{ items: Impact[] }>(`/impact?${new URLSearchParams({ server_id: String(server.id), action: name, ...(unit && { unit }) })}`),
+    enabled: review !== null,
   });
 
   if (server.agent.status === "not_enrolled" || server.agent.status === "revoked") return <p className="text-sm text-muted">This server has no active agent.</p>;
@@ -390,6 +408,7 @@ export function RunAction({ server }: { server: Server }) {
         }
       >
         <ReviewText server={server.name} action={action} values={values} args={args} cls={cls} />
+        <ImpactList items={impact.data?.items} />
         <ErrorNote error={run.error} />
       </Modal>
       <ConfirmDialog
@@ -404,6 +423,7 @@ export function RunAction({ server }: { server: Server }) {
         onClose={() => setReview(null)}
       >
         <ReviewText server={server.name} action={action} values={values} args={args} cls={cls} />
+        <ImpactList items={impact.data?.items} />
         <p className="font-medium text-bad">This may interrupt service on {server.name}.</p>
       </ConfirmDialog>
     </>

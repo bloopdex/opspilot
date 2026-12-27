@@ -13,6 +13,9 @@ import { ServerDetail, Servers } from "./pages/Servers";
 import { ExecutionDetail, Executions } from "./pages/Executions";
 import { CheckDetail, Checks } from "./pages/Checks";
 import { Audit, Settings, Users } from "./pages/Admin";
+import { ProcedureDetail, Procedures, RunDetail, Runs } from "./pages/Procedures";
+import { Approvals, IncidentDetail, Incidents } from "./pages/Incidents";
+import { Alerts, Automations, Resources } from "./pages/Alerts";
 import { NotFound } from "./pages/NotFound";
 
 const qc = new QueryClient({
@@ -41,6 +44,16 @@ createRoot(document.getElementById("root")!).render(
               <Route path="executions/:id" element={<ExecutionDetail />} />
               <Route path="checks" element={<Checks />} />
               <Route path="checks/:id" element={<CheckDetail />} />
+              <Route path="procedures" element={<Procedures />} />
+              <Route path="procedures/:id" element={<ProcedureDetail />} />
+              <Route path="runs" element={<Runs />} />
+              <Route path="runs/:id" element={<RunDetail />} />
+              <Route path="approvals" element={<Approvals />} />
+              <Route path="incidents" element={<Incidents />} />
+              <Route path="incidents/:id" element={<IncidentDetail />} />
+              <Route path="alerts" element={<Alerts />} />
+              <Route path="resources" element={<Resources />} />
+              <Route path="automations" element={<Automations />} />
               <Route path="users" element={<Users />} />
               <Route path="audit" element={<Audit />} />
               <Route path="settings" element={<Settings />} />

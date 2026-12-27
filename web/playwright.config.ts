@@ -7,7 +7,7 @@ process.env.OPSPILOT_E2E_PORT = String(port);
 export default defineConfig({
   testDir: "e2e",
   globalSetup: "./e2e/server.ts",
-  timeout: 180_000,
+  timeout: 300_000,
   retries: 0,
   workers: 1,
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",

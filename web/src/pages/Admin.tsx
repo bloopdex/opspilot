@@ -347,7 +347,7 @@ interface SystemInfo {
   control_plane_key: string;
 }
 
-type Policy = { required_role: Record<Class, Role> };
+type Policy = { required_role: Record<Class, Role>; approval: Record<Class, boolean> };
 
 function Row({ k, children }: { k: string; children: React.ReactNode }) {
   return (
@@ -370,6 +370,10 @@ export function Settings() {
   const policy = useQuery({ queryKey: ["policy"], queryFn: () => get<Policy>("/system/policy") });
   const setRole = useMutation({
     mutationFn: (p: Partial<Record<Class, Role>>) => put<Policy>("/system/policy", { required_role: p }),
+    onSuccess: (p) => qc.setQueryData(["policy"], p),
+  });
+  const setApproval = useMutation({
+    mutationFn: (p: Partial<Record<Class, boolean>>) => put<Policy>("/system/policy", { approval: p }),
     onSuccess: (p) => qc.setQueryData(["policy"], p),
   });
   const [reason, setReason] = useState("");
@@ -442,12 +446,16 @@ export function Settings() {
                       <option value="operator">Operator</option>
                       <option value="admin">Admin</option>
                     </select>
+                    <label className="mt-2 flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={policy.data.approval[c]} disabled={setApproval.isPending} onChange={(e) => setApproval.mutate({ [c]: e.target.checked })} />
+                      Needs a second person&apos;s approval
+                    </label>
                   </dd>
                 </div>
               ))}
             </dl>
           )}
-          <ErrorNote error={setRole.error} />
+          <ErrorNote error={setRole.error ?? setApproval.error} />
         </Card>
         <Card title="Control plane">
           {!s ? (
