@@ -633,6 +633,10 @@ mod tests {
 #[cfg(test)]
 mod tests_e2e;
 #[cfg(test)]
+mod tests_openapi;
+#[cfg(test)]
 mod tests_v2;
 #[cfg(test)]
 mod tests_v3;
+#[cfg(test)]
+mod tests_v4;

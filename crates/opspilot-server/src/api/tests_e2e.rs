@@ -23,7 +23,11 @@ pub struct Srv {
 }
 
 pub fn start() -> Srv {
-    let dir = tempfile::tempdir().unwrap();
+    start_in(tempfile::tempdir().unwrap())
+}
+
+/// A server on a prepared data directory (for example one holding an older release's database).
+pub fn start_in(dir: tempfile::TempDir) -> Srv {
     let settings = T::try_parse_from(["t", "--data-dir", dir.path().to_str().unwrap()])
         .unwrap()
         .s;

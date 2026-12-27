@@ -1,8 +1,8 @@
 # Threat model
 
 OpsPilot executes actions on real servers. This document defines what is trusted, what is not, and which control
-answers which threat. Every control listed here has a test named in `docs/testing.md`; a control without a test is
-marked **(untested)**.
+answers which threat. The tests behind the controls are listed in [development.md](development.md#tests) and named
+in the security review sections below.
 
 ## Assets
 
@@ -43,7 +43,7 @@ marked **(untested)**.
 | T8 | **Network interception** | TLS required off loopback (startup refuses plain HTTP on a public address); signatures protect integrity even behind a TLS-terminating proxy; agent can pin a CA file. |
 | T9 | **Malicious procedure / action parameters** | Parameters are typed and validated against per-action schemas (unit names, log source names, integer ranges); `command.run` uses argv arrays from the agent's policy with per-parameter regexes; no string is ever passed to a shell. |
 | T10 | **Privilege escalation** inside OpsPilot | Role changes are admin-only and audited; the last admin cannot be demoted or disabled; approvals cannot be granted by the requester. |
-| T11 | **Audit tampering** | Audit rows are append-only through the API (no update/delete endpoints). v4 adds a hash chain so offline edits are detectable. |
+| T11 | **Audit tampering** | Audit rows are append-only through the API (no update/delete endpoints). Since 4.0 each record carries a hash chained to the one before; `verify-audit` names the first record changed, inserted or removed, and the head is printed at every start and kept in every backup manifest, so a rewritten chain or a removal at the end shows against an earlier head ([ADR-014](adr/014-audit-chain-and-backups.md)). |
 | T12 | **Unauthorized infrastructure access** via OpsPilot as a pivot | No interactive shell, no file upload, no arbitrary URLs from agents (HTTP checks from agents only if the agent policy allows them; response bodies never returned); emergency stop halts all execution. |
 | T13 | **Web attacks** (XSS, CSRF, clickjacking, DNS rebinding) | React escaping, strict CSP (`script-src 'self'`), SameSite=Strict HttpOnly cookie + CSRF header token, Origin check, Host allow-list, `frame-ancestors 'none'`. |
 | T14 | **Path traversal** | Static file server resolves component-wise; log sources are names mapped by the agent policy, never paths from the network. |
@@ -97,8 +97,37 @@ marked **(untested)**.
 - Notifications are delivered at least once: a crash between sending and recording repeats one.
 - A 2.x agent ignores a rotation request, which then stays pending (the dashboard shows "Key rotation pending")
   until the agent is upgraded or re-enrolled.
+- A restore trusts the backup: the manifest is not signed, so whoever can write the backup can change the database,
+  rebuild its chain and fix the sums. Keep backups where only administrators can write.
+- When `reset-password` runs while the server writes, an audit record can be lost (reported on stderr); the chain
+  does not fork.
+- The audit chain has no key: someone who can write `state.db` can recompute it from the record they change. Only a
+  head noted outside the database (service log, backup manifest) shows that. Ship the service log off the host.
 - A missing `secrets.key` is replaced at start; the server then warns on every start that channel URLs cannot be
   read, until the key is restored or the URLs are entered again.
+
+## Security review (4.0)
+
+An independent review (2026-12-27) of the 4.0 code (audit hash chain, backup and restore, the verification endpoint)
+found no way to fork, skip or falsely clear the audit chain beyond its documented limit (no key), and confirmed that
+restore cannot write outside the data directory, that `VACUUM INTO` takes its path as a bound parameter, and that the
+lock holds. It confirmed these issues, all fixed before 4.0.0, with tests (`a_backup_restores_into_an_empty_or_used_directory`,
+`a_damaged_or_changed_backup_is_refused_and_changes_nothing`, `a_broken_audit_chain_does_not_stop_a_backup`,
+`the_audit_log_is_a_hash_chain`, `the_audit_chain_is_verified_over_the_api`):
+
+| # | Severity | Issue | Fix |
+|---|---|---|---|
+| 1 | Medium | A restore that failed partway left the data directory half-replaced; the next start would then create new keys | The backup is staged and checked first; the swap moves everything back on failure and names what it kept |
+| 2 | Medium | One broken audit record stopped every later backup, and left a partial backup | Backups go on, warn, and record the break in the manifest; restoring one needs `--accept-broken-audit`; a failed backup removes what it wrote |
+| 3 | Medium-low | The backup's database and manifest were created with default permissions, and a failed chmod of the directory was ignored | Both are written owner-only, and a failed chmod is an error |
+| 4 | Low-medium | Checking against an earlier head was documented but not possible with the tools | Anchors (`<id>:<hash>`): printed at start, by verification and in manifests; `--anchor` / `?anchor=` checks one |
+| 5 | Low | Two restores in the same second shared a `pre-restore` directory | Each gets a new directory |
+| 6 | Low | A file system without locks would stop the server from starting, with a misleading message | Only a held lock refuses; otherwise a warning |
+| 7 | Low | Verification loaded the whole log into memory, any number at a time | Rows are streamed; one verification at a time (409); a busy timeout |
+| 8 | Low | Two documented commands could not work as written (`/root` for the service user; restoring with `exec` in a running container) | Corrected |
+
+Also from the review: a failed COMMIT of an audit record no longer leaves the shared connection inside a transaction,
+and a restore refuses a database containing triggers or views.
 
 ## Security review (3.0)
 

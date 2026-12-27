@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::sync::mpsc;
 
-fn user(srv: &Srv, c: &mut Client, name: &str, role: &str) -> (i64, Client) {
+pub(super) fn user(srv: &Srv, c: &mut Client, name: &str, role: &str) -> (i64, Client) {
     let (s, v) = c.post(
         "/api/v1/users",
         json!({"username": name, "role": role, "password": "initial password 1"}),
@@ -78,7 +78,7 @@ fn received(rx: &mpsc::Receiver<String>) -> String {
         .expect("a delivered notification")
 }
 
-fn sql(srv: &Srv, q: &str) {
+pub(super) fn sql(srv: &Srv, q: &str) {
     srv.state.db().execute(q, []).unwrap();
 }
 

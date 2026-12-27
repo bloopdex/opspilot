@@ -43,6 +43,7 @@ stores the URL and token in the config file ([configuration.md](configuration.md
 | `opspilot incidents open <title> [--severity …] [--summary …] \| note <id> <text> \| ack \| resolve \| reopen <id>` | Work an incident |
 | `opspilot alerts [--all]` | Firing alerts, or the history |
 | `opspilot maintenance list` | Current, scheduled and recently ended maintenance windows (3.0) |
+| `opspilot audit-verify [--anchor <id>:<hash>]` | Check the audit log's hash chain (admin, 4.0) and print its anchor; with `--anchor` (noted earlier), also check that record is still there unchanged. Exit 1 if the chain is broken or the anchor no longer matches |
 | `opspilot maintenance start <name> [--server <server>] [--minutes N] [--block-automation] [--reason …]` | Start a window now on one server, or on everything (operator on their servers; a fleet-wide window and `--block-automation` need an administrator, whose windows block automations by default; 3.0) |
 | `opspilot maintenance end <id>` | End a window now (operator, 3.0) |
 | `opspilot report [--days 1–30]` | Availability, executions, runs and incident response times (3.0); `--json` for the full report |

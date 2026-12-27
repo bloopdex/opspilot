@@ -15,7 +15,8 @@ The control plane accepts a new key only while a rotation is requested, replaces
 and audits it. The agent then renames the file to `agent.key`. Sending the stored key again is accepted as a
 confirmation, so an agent restarted mid-rotation finishes with the key the control plane has. If the answer is lost,
 the agent keeps `agent.key.new` and switches to it when its current key is refused (`bad_signature`); it deletes it
-only when the control plane refuses it (a 4xx answer).
+only when the control plane says the new key's signature is wrong (`bad_signature`), never on another refusal such
+as a clock-skew 401 at boot (the 3.0 security review, finding 3).
 
 **Why.** The private key never leaves the host. A rotation cannot be forced by someone with only the API: it needs
 the agent's current key and an admin's request. No lost answer can strand the agent without a key the control plane

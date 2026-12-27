@@ -9,7 +9,6 @@ or `--data-dir`):
 |---|---|---|
 | `state.db` (+ `state.db-wal`, `state.db-shm` while running) | Users, servers, agent public keys, executions, checks, metrics, audit, policy | Everything is gone; every agent must be enrolled again |
 | `signing.key` | The control plane's private job-signing key | **Agents pinned its public key at enrollment and reject jobs signed by any other key.** Every agent would need to be enrolled again. |
-
 | `secrets.key` (3.0) | The key that encrypts notification channel URLs | Channels cannot send (their URLs cannot be decrypted); re-enter each channel's URL. Nothing else is affected. |
 
 Back them up together. `signing.key` and `secrets.key` are secrets: store the backup where only administrators can
@@ -19,48 +18,63 @@ On agents, `/var/lib/opspilot` holds the agent's identity and private key. Backi
 identity is replaced by revoking and enrolling again. `/etc/opspilot/agent.toml` is configuration. Keep it with
 the rest of your host configuration.
 
-## Backing up (1.0)
+## Backing up (4.0)
 
-1.0 has no built-in backup command; `opspilot-server backup` is planned for 4.0 ([ROADMAP.md](../ROADMAP.md)).
-
-**Consistent copy with a short stop (simplest):**
+The service user writes the backup, so give it a directory of its own first (once):
 
 ```sh
-sudo systemctl stop opspilot-server
-sudo tar czf /root/opspilot-$(date +%F).tar.gz -C /var/lib opspilot-server
-sudo systemctl start opspilot-server
+sudo install -d -o opspilot -g opspilot -m 0700 /var/backups/opspilot
+sudo -u opspilot opspilot-server backup --data-dir /var/lib/opspilot-server --out /var/backups/opspilot/$(date +%F)
 ```
 
-Agents keep running during the stop. They retry heartbeats and resend results from their spool, so no result is
-lost. Jobs queued during the stop are dispatched afterwards.
+It runs while the server runs: the database is copied with SQLite's `VACUUM INTO`, a consistent snapshot that
+includes what is still in the WAL. The output directory must not exist or be empty; on Unix it is made 0700 and every
+file in it 0600 (the command fails if it cannot, for example on a directory that belongs to someone else). It holds
+`state.db`, `signing.key`, `secrets.key` and `manifest.json`: the SHA-256 of each file, the schema version and the
+audit log's last record and head. Keep the backups where only administrators can read them: `state.db` holds password
+and token hashes, and the keys are secrets. On Windows the files take the permissions of the folder they are in.
 
-**Online copy** with the `sqlite3` tool, which takes a consistent snapshot while the server runs:
-
-```sh
-sudo sqlite3 /var/lib/opspilot-server/state.db ".backup '/root/opspilot-state.db'"
-sudo cp /var/lib/opspilot-server/signing.key /root/opspilot-signing.key
-sudo cp /var/lib/opspilot-server/secrets.key /root/opspilot-secrets.key   # 3.0 and later
-```
-
-Do not copy `state.db` alone with `cp` while the server runs: recent changes in the WAL file would be missing, or the
-copy could be inconsistent.
+A broken audit chain does not stop a backup (a copy is most needed then): the command warns, and the manifest records
+where the chain breaks.
 
 **Container:**
 
 ```sh
+docker compose exec opspilot opspilot-server backup --data-dir /data --out /data/backup-$(date +%F)
+docker compose cp opspilot:/data/backup-$(date +%F) ./
+```
+
+Before 4.0, stop the server and copy the data directory, or use `sqlite3 state.db ".backup …"` and copy the key files
+next to it (never `cp` a running database: the WAL would be missing).
+
+## Restoring (4.0)
+
+```sh
+sudo systemctl stop opspilot-server
+sudo -u opspilot opspilot-server restore --data-dir /var/lib/opspilot-server --from /var/backups/opspilot/2026-12-27
+sudo systemctl start opspilot-server
+```
+
+`restore` copies the backup into a staging directory inside the data directory and checks the copies before it
+changes anything: each file against the manifest, `PRAGMA integrity_check`, the schema version (a backup from a newer
+server is refused), the absence of triggers and views (OpsPilot never creates them), and the audit chain (a broken one
+is refused unless `--accept-broken-audit`, for example to investigate it). Only then does it move the current files to
+`pre-restore-<time>` and the checked ones in; if that fails, it puts the current files back. It refuses while a server
+holds the data directory (`server.lock`). Remove `pre-restore-<time>` once the restored server works. A backup from an
+older version is migrated when it is restored, as at an upgrade.
+
+The manifest is not signed: a restore trusts the backup as much as the place it was kept.
+
+**Container** (the server must be stopped, so run the command in a one-off container on the same volume):
+
+```sh
 docker compose stop opspilot
-docker run --rm -v opspilot_opspilot-data:/data -v "$PWD":/backup busybox tar czf /backup/opspilot.tgz -C /data .
+docker compose run --rm -v "$PWD/backup-2026-12-27":/backup:ro opspilot restore --data-dir /data --from /backup
 docker compose start opspilot
 ```
 
-## Restoring
-
-1. Stop the server.
-2. Replace the data directory's contents with the backup (`state.db`, `signing.key` and, since 3.0, `secrets.key`). Remove any stale
-   `state.db-wal` / `state.db-shm` that are not part of the backup.
-3. Make sure the files belong to the service user and the key files have mode 0600.
-4. Start the server **with the same version or a newer one**. A newer version migrates the database. An older version
-   refuses a newer database.
+A backup made by hand (before 4.0) has no manifest: stop the server, put `state.db`, `signing.key` and `secrets.key`
+in the data directory, remove stale `state.db-wal` / `state.db-shm`, and start the same or a newer version.
 
 After a restore:
 

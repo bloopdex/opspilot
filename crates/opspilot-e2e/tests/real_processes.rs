@@ -1,132 +1,13 @@
 //! Real processes, real sockets, real metrics: the built control plane, agent and CLI against each other.
 //! Nothing is mocked. Requires `cargo build --workspace` (CI does it first); a missing binary fails the test.
 
+mod common;
+
+use common::*;
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-
-fn bin(name: &str) -> PathBuf {
-    // The test runs from somewhere under target/<profile> (deps/, or build/<crate>/<hash>/ with newer cargo build
-    // directories); the binaries are in target/<profile>.
-    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    let exe = std::env::current_exe().unwrap();
-    exe.ancestors()
-        .skip(1)
-        .map(|d| d.join(&file))
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| {
-            panic!(
-                "{file} not found above {}: run `cargo build --workspace` before the e2e tests",
-                exe.display()
-            )
-        })
-}
-
-struct Proc {
-    child: Child,
-    lines: mpsc::Receiver<String>,
-}
-
-impl Proc {
-    fn spawn(cmd: &mut Command) -> Proc {
-        let mut child = cmd
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let (tx, rx) = mpsc::channel();
-        let err = child.stderr.take().unwrap();
-        std::thread::spawn(move || {
-            for l in BufReader::new(err).lines().map_while(Result::ok) {
-                eprintln!("    | {l}");
-                if tx.send(l).is_err() {
-                    break;
-                }
-            }
-        });
-        Proc { child, lines: rx }
-    }
-    /// The first stderr line that satisfies `f`, within 30 s.
-    fn wait_line(&self, f: impl Fn(&str) -> bool) -> String {
-        let end = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < end {
-            if let Ok(l) = self.lines.recv_timeout(Duration::from_millis(200))
-                && f(&l)
-            {
-                return l;
-            }
-        }
-        panic!("expected output did not appear");
-    }
-    fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for Proc {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
-fn server(data: &Path, port: u16) -> Proc {
-    let p = Proc::spawn(Command::new(bin("opspilot-server")).args([
-        "serve",
-        "--bind",
-        &format!("127.0.0.1:{port}"),
-        "--data-dir",
-        data.to_str().unwrap(),
-    ]));
-    p.wait_line(|l| l.contains("listening on"));
-    p
-}
-
-struct Http {
-    base: String,
-    cookie: String,
-    csrf: String,
-    agent: ureq::Agent,
-}
-
-impl Http {
-    fn call(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
-        let req = ureq::http::Request::builder()
-            .method(method)
-            .uri(format!("{}/api/v1{path}", self.base))
-            .header("content-type", "application/json")
-            .header("cookie", &self.cookie)
-            .header("x-csrf-token", &self.csrf)
-            .body(body.to_string())
-            .unwrap();
-        let mut res = self.agent.run(req).unwrap();
-        let st = res.status().as_u16();
-        (st, res.body_mut().read_json().unwrap_or(Value::Null))
-    }
-}
-
-fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(40);
-    while Instant::now() < end {
-        if f() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    panic!("timed out waiting for {what}");
-}
 
 fn cli(cfg: &Path, args: &[&str], stdin: Option<&str>) -> (i32, String, String) {
     let mut c = Command::new(bin("opspilot"));
@@ -425,5 +306,61 @@ fn control_plane_agent_and_cli_end_to_end() {
     let (code, out, _) = cli(&cfg, &["executions", "list", "--limit", "10"], None);
     assert_eq!(code, 0);
     assert!(out.matches("succeeded").count() >= 4, "{out}");
+
+    // 4.0: the audit chain over the API, a backup taken while the server runs, a restore refused while it runs and
+    // done once it is stopped; the restored copy serves the same state.
+    let (code, out, err) = cli(&cfg, &["audit-verify"], None);
+    assert!(code == 0 && out.contains("intact"), "{out}{err}");
+    let admin_cmd = |args: &[&str]| {
+        let o = Command::new(bin("opspilot-server"))
+            .args(args)
+            .output()
+            .unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (
+            o.status.code().unwrap_or(-1),
+            text(&o.stdout),
+            text(&o.stderr),
+        )
+    };
+    let (data_s, bk, restored) = (
+        data.to_str().unwrap(),
+        tmp.path().join("backup"),
+        tmp.path().join("restored"),
+    );
+    let (code, out, err) = admin_cmd(&[
+        "backup",
+        "--data-dir",
+        data_s,
+        "--out",
+        bk.to_str().unwrap(),
+    ]);
+    assert!(code == 0 && out.contains("3 file(s)"), "{out}{err}");
+    let (code, _, err) = admin_cmd(&[
+        "restore",
+        "--data-dir",
+        data_s,
+        "--from",
+        bk.to_str().unwrap(),
+    ]);
+    assert!(code == 2 && err.contains("running"), "{err}");
     drop(srv2);
+    let r = restored.to_str().unwrap();
+    let (code, out, err) = admin_cmd(&["restore", "--data-dir", r, "--from", bk.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}{err}");
+    let (code, out, err) = admin_cmd(&["verify-audit", "--data-dir", r]);
+    assert!(code == 0 && out.contains("record(s)"), "{out}{err}");
+    let port3 = free_port();
+    let _srv3 = server(&restored, port3);
+    let (code, out, err) = cli(
+        &cfg,
+        &[
+            "--url",
+            &format!("http://127.0.0.1:{port3}"),
+            "servers",
+            "list",
+        ],
+        None,
+    );
+    assert!(code == 0 && out.contains("local-1"), "{out}{err}");
 }

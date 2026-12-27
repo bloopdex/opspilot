@@ -17,6 +17,7 @@ pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/overview", get(overview))
         .route("/audit", get(audit_log))
+        .route("/audit/verify", get(verify_audit))
         .route("/system/info", get(info))
         .route("/system/policy", get(get_policy).put(put_policy))
         .route("/system/emergency-stop", post(emergency_stop))
@@ -239,6 +240,48 @@ async fn audit_log(State(s): State<Shared>, a: Auth, Q(f): Q<AuditFilter>) -> Ap
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(paged(items, limit))
+}
+
+#[derive(Deserialize)]
+struct VerifyQ {
+    /// `<id>:<hash>` noted earlier.
+    anchor: Option<String>,
+}
+
+/// One verification at a time: each reads the whole log.
+static VERIFYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// FR-61: recomputes the audit chain on its own read-only connection, so the API is not held meanwhile.
+async fn verify_audit(State(s): State<Shared>, a: Auth, Q(q): Q<VerifyQ>) -> ApiResult<Json<J>> {
+    use std::sync::atomic::Ordering;
+    a.require(Role::Admin)?;
+    let anchor = match q.anchor.as_deref() {
+        Some(v) => Some(
+            store::parse_anchor(v)
+                .ok_or_else(|| ApiError::bad_request("anchor: expected <id>:<64 hex digits>"))?,
+        ),
+        None => None,
+    };
+    if VERIFYING.swap(true, Ordering::AcqRel) {
+        return Err(ApiError::conflict("a verification is already running"));
+    }
+    let path = s.settings.data_dir.join("state.db");
+    let r = super::blocking(move || {
+        let c = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        c.busy_timeout(std::time::Duration::from_secs(10))?;
+        Ok(store::verify_audit_from(&c, anchor.as_ref())?)
+    })
+    .await;
+    VERIFYING.store(false, Ordering::Release);
+    let r = r?;
+    Ok(Json(json!({
+        "intact": r.problem.is_none() && r.anchor_ok != Some(false), "records": r.records, "last_id": r.last_id,
+        "head": r.head, "anchor": format!("{}:{}", r.last_id, r.head), "anchor_matches": r.anchor_ok,
+        "broken_at": r.problem.as_ref().map(|p| p.0), "reason": r.problem.map(|p| p.1),
+    })))
 }
 
 fn policy_json(db: &rusqlite::Connection) -> ApiResult<J> {

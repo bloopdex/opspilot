@@ -88,6 +88,12 @@ enum Cmd {
     /// Maintenance windows: alerts are held back and (by default) automations do not run.
     #[command(subcommand)]
     Maintenance(MaintenanceCmd),
+    /// Check the audit log's hash chain (admin, 4.0). Exit 1 if it is broken.
+    AuditVerify {
+        /// `<id>:<hash>` noted earlier: also check that record is still there unchanged.
+        #[arg(long)]
+        anchor: Option<String>,
+    },
     /// Availability, executions, runs and incident response times over the last days.
     Report {
         /// 1–30 days.
@@ -1537,6 +1543,28 @@ fn run(cli: Cli) -> R<()> {
                         println!("maintenance window #{id} ended")
                     }
                 }
+            }
+        }
+        Cmd::AuditVerify { anchor } => {
+            let q = anchor.map_or(String::new(), |a| format!("?anchor={a}"));
+            let v = Api::new(g)?.get(&format!("/audit/verify{q}"))?;
+            if g.json {
+                out(&v);
+            } else if v["intact"] == true {
+                println!(
+                    "intact: {} record(s); anchor {}",
+                    v["records"],
+                    s(&v["anchor"])
+                );
+            } else if v["anchor_matches"] == false && v["broken_at"].is_null() {
+                println!(
+                    "the anchor no longer matches: that record was removed or the chain was rebuilt"
+                );
+            } else {
+                println!("broken at record #{}: {}", v["broken_at"], s(&v["reason"]));
+            }
+            if v["intact"] != true {
+                return Err(Fail(1, "the audit log is broken".into()));
             }
         }
         Cmd::Report { days } => {

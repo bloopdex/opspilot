@@ -6,12 +6,13 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 | Field | Value |
 |---|---|
 | Target version | 4.0.0 |
-| Current version | 2.0.0 (released); 3.0.0 complete locally, release in progress |
-| Lifecycle stage (SoT §15) | EVOLUTION (toward 3.0) |
-| Current phase | 3.0: notifications, maintenance windows, correlation, group scopes, key rotation, certificate expiry, reports |
+| Current version | 3.0.0 (released); 4.0.0 complete locally, release in progress |
+| Lifecycle stage (SoT §15) | EVOLUTION (toward 4.0) |
+| Current phase | 4.0: audit hash chain, backup and restore, OpenAPI, performance baselines, upgrade tests |
 | Branch | `main` |
 | Repository | https://github.com/bloopdex/opspilot (public) |
-| Latest release | v2.0.0, 2026-12-27T11:18:56Z: tag on `b0c904e`, release run 52099570937 (CI gate, 3 archives, checksums, image all succeeded), https://github.com/bloopdex/opspilot/releases/tag/v2.0.0 (Linux archive checked against SHA256SUMS), image `ghcr.io/bloopdex/opspilot:2.0.0` (`sha256:293d321f…`, manifest fetched anonymously: 200) |
+| Latest release | v3.0.0, 2026-12-27T12:30:54Z: tag on `bf84422`, release run 52107519260 (CI gate, 3 archives, checksums, image all succeeded), https://github.com/bloopdex/opspilot/releases/tag/v3.0.0 (Linux and Windows archives checked against SHA256SUMS), image `ghcr.io/bloopdex/opspilot:3.0.0` (`sha256:951ead2f…`, manifest fetched anonymously: 200) |
+| Earlier release | v2.0.0, 2026-12-27T11:18:56Z: tag on `b0c904e`, release run 52099570937 (CI gate, 3 archives, checksums, image all succeeded), https://github.com/bloopdex/opspilot/releases/tag/v2.0.0 (Linux archive checked against SHA256SUMS), image `ghcr.io/bloopdex/opspilot:2.0.0` (`sha256:293d321f…`, manifest fetched anonymously: 200) |
 | Previous release | v1.0.0, 2026-12-27: tag on `2cb16b3`, release run 52091648948, https://github.com/bloopdex/opspilot/releases/tag/v1.0.0 (3 archives + SHA256SUMS; Linux archive checked against it), image `ghcr.io/bloopdex/opspilot:1.0.0` (`sha256:806a47f6…`, pulled anonymously) |
 | Last updated | 2026-12-27 |
 
@@ -28,7 +29,7 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 | 6 | Advanced Monitoring (alerts, notifications, correlation) | 2.0 / 3.0 | DONE: alert rules (2.0); channels, maintenance, correlation, health propagation, certificate expiry, reports (3.0) |
 | 7 | Full Dashboard and CLI | 2.0 slice DONE | 2.0 pages (procedures, runs, approvals, incidents, alerts, resources, automations) and CLI commands |
 | 8 | Security and Reliability Hardening | 3.0 slice DONE | independent reviews of 1.0, 2.0 and 3.0 (see below); group scopes and key rotation (3.0); continues each release |
-| 9 | Performance, Packaging and Release | 1.0 slice DONE | packaging, CI, release workflow; performance baselines are 4.0 |
+| 9 | Performance, Packaging and Release | 4.0 slice done locally | packaging, CI, release workflow; baselines measured (docs/performance.md); upgrade tests from released databases |
 
 ## Milestones
 
@@ -39,7 +40,8 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 - [x] M5 Packaging, CI, docs (`86aabf9`); repository created; CI green on GitHub (run 52090619444: lint, test ubuntu-24.04 and windows-2025, supply-chain, web, docker)
 - [x] M6 v1.0.0 released (tag, archives, checksums, image) and confirmed by GitHub
 - [x] M7 v2.0.0: server and CLI (`8e3d328`), dashboard (`eeed4ea`), review fixes and docs (`2587a8c`), FR-40/42 deviations recorded (`b0c904e`); CI run 52099044471 green on ubuntu-24.04 and windows-2025 (agent 12/11, cli 2, core 15, e2e 1, server 30, Playwright 1); released and confirmed by GitHub
-- [ ] M8 v3.0.0 · M9 v4.0.0
+- [x] M8 v3.0.0: `37b3f40`, `2c80f37`, `bf84422`; CI run 52106765907 green on ubuntu-24.04 and windows-2025 (agent 12/11, cli 2, core 15, e2e 1, server 46); released and confirmed by GitHub
+- [ ] M9 v4.0.0
 
 ## Verified test results (local, Windows 11, Rust 1.99.1, Node 26, 2026-12-27)
 
@@ -47,7 +49,7 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 |---|---|
 | `cargo test -p opspilot-core` | 15 passed |
 | `cargo test -p opspilot-agent` | 11 passed |
-| `cargo test -p opspilot-server` (in-process API suites 1.0, 2.0 and 3.0) | 46 passed (3.0; 30 in 2.0, 22 in 1.0) |
+| `cargo test -p opspilot-server` (in-process API suites 1.0–4.0, store, backup, upgrades from released databases, OpenAPI check) | 53 passed (4.0; 46 in 3.0, 30 in 2.0, 22 in 1.0) |
 | `cargo test -p opspilot-cli` | 2 passed |
 | `cargo test -p opspilot-e2e` (real server, agent and CLI processes, incl. a procedure run) | 1 passed (≈48 s; 3.0 adds key rotation, maintenance, report) |
 | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
@@ -62,7 +64,17 @@ CI on GitHub runs the same Rust suites on ubuntu-24.04 and windows-2025 (identic
 builds and smoke-tests the container (non-root, health check).
 
 **Not yet verified:** macOS builds, systemd units and `install-agent.sh` on a real host, service control through
-sudo or a real Windows service. No performance measurements exist yet (NFR-3/NFR-4 are 4.0 work).
+sudo or a real Windows service. Performance is measured on Windows only (docs/performance.md: agent 15.7 MiB and
+0.03 % CPU idle; 200 agents with operator GET p95 12.8 ms).
+
+## Failures and fixes (4.0)
+
+- The first 200-agent run had multi-second tail latencies: a debug build and tests compiled on the same machine during
+  the run. Re-run with nothing else running (no request over 250 ms); only that run is recorded.
+- The load test's "poll returning a job" measured idle long-poll time; replaced by delivery time (request → agent).
+- Upgrade fixtures made by the real released binaries carried this machine's hostname, disks and CPU (system.info,
+  heartbeats, audit details): `scripts/scrub-fixture.mjs` replaces them with neutral values before they are committed.
+- The 4.0 security review's eight findings: see Security findings.
 
 ## Failures and fixes (3.0)
 
@@ -97,7 +109,7 @@ Recorded in commit messages; notable ones:
 001 product position · 002 Rust single binaries · 003 SQLite state · 004 agent pull over HTTPS · 005 agent identity
 and signatures · 006 typed capabilities and agent policy · 007 dashboard stack · 008 metrics sampling
 · 009 procedures as recorded state machines · 010 resource graph and impact · 011 notifications and sealed
-secrets · 012 group-scoped users · 013 agent key rotation (`docs/adr/INDEX.md`).
+secrets · 012 group-scoped users · 013 agent key rotation · 014 audit chain and backups (`docs/adr/INDEX.md`).
 
 ## Security findings
 
@@ -115,6 +127,10 @@ all fixed with tests (`review_findings_stay_fixed`, `a_trickling_server_cannot_h
 Details: `docs/threat-model.md` § Security review (3.0); its hardening suggestions are applied or listed as
 residual risks.
 
+An independent review of 4.0 (2026-12-27) confirmed eight findings (two Medium, one Medium-low, one Low-medium, four
+Low), all in backup, restore and verification, all fixed with tests. Details: `docs/threat-model.md` § Security
+review (4.0).
+
 ## Assumptions and deviations
 
 - `BloopLab-Project-Lifecycle.md` does not exist anywhere on the machine. SoT §15 (Project Lifecycle) is used instead.
@@ -130,5 +146,5 @@ residual risks.
 
 ## Next action
 
-Commit and push the 3.0 work, wait for green CI, tag v3.0.0 and verify the release on GitHub; then Logseq pages
-and the SoT proposal; then 4.0 (ROADMAP.md § 4.0).
+Commit and push the 4.0 work, wait for green CI, tag v4.0.0 and verify the release on GitHub; then the Logseq pages
+and the SoT proposal for 4.0.0 (the target version).

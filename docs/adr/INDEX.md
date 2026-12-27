@@ -15,5 +15,6 @@
 | [011](011-notifications-and-sealed-secrets.md) | Notifications go through a queue, with channel URLs sealed at rest | accepted |
 | [012](012-group-scoped-users.md) | Users can be limited to server groups; limits are enforced in queries, with 404s | accepted |
 | [013](013-agent-key-rotation.md) | Agent keys rotate on an admin request, proved by the old key and confirmed by the new one | accepted |
+| [014](014-audit-chain-and-backups.md) | The audit log is a hash chain; backups are checked copies taken online | accepted |
 
 Format: Context/Problem → Options → Decision → Why → Consequences → Revisit when (SoT §17).

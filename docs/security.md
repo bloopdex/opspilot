@@ -142,8 +142,12 @@ line. Messages are delivered at least once: a crash between sending and recordin
 
 Admins can read the audit log under **Audit log**. It records sign-ins and failures, account and token changes,
 server, enrollment and revocation events, policy and emergency-stop changes, check changes, every operate or
-disruptive request (allowed or denied) and cancellations. Entries hold no passwords or tokens. In 1.0 the log is
-append-only by convention: a database administrator could edit it. A tamper-evident hash chain is planned for 4.0.
+disruptive request (allowed or denied) and cancellations. Entries hold no passwords or tokens.
+
+Since 4.0 the log is a hash chain ([ADR-014](adr/014-audit-chain-and-backups.md)): `opspilot-server verify-audit`, `GET
+/audit/verify` or `opspilot audit-verify` names the first record changed, inserted or removed. The chain has no key, so
+someone who can write `state.db` could rebuild it; the head the server prints at every start (keep the service log)
+and the one in each backup manifest show that.
 
 ## Revocation
 

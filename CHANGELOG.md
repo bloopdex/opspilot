@@ -6,6 +6,42 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+## 4.0.0 — 2026-12-27
+
+Hardened, documented and measured: a tamper-evident audit log, backup and restore, an OpenAPI description, upgrade
+tests from every release and performance baselines.
+
+### Added
+
+- The audit log is a hash chain (FR-61): `opspilot-server verify-audit`, `GET /api/v1/audit/verify` and
+  `opspilot audit-verify` name the first record changed, inserted or removed. The head is printed at every start and
+  recorded in every backup ([ADR-014](docs/adr/014-audit-chain-and-backups.md)).
+- `opspilot-server backup` (online, consistent) and `restore` (checks sums, integrity, schema and the audit chain
+  before writing; keeps what it replaces in `pre-restore-<time>`).
+- [docs/openapi.json](docs/openapi.json): OpenAPI 3.1 for every operation of `/api/v1` and `/agent/v1`, checked against
+  the routes and request types by a test.
+- Upgrade tests from databases written by the released 1.0.0, 2.0.0 and 3.0.0 binaries
+  (`scripts/make-upgrade-fixture.sh`).
+- Performance baselines for the agent and for a control plane with 200 agents, reproducible from the repository
+  ([docs/performance.md](docs/performance.md)).
+
+### Changed
+
+- `serve` holds `server.lock` in the data directory: a second server on the same directory refuses to start.
+- Database schema 4 (automatic migration from 3, which chains the existing audit records). API v1 and agent protocol 1
+  are unchanged except for `GET /audit/verify`.
+
+### Security
+
+- An independent review of 4.0 found two medium, one medium-low, one low-medium and four low issues, all fixed with
+  tests before release: a restore failing partway could leave the data directory half-replaced; a broken audit
+  record stopped every later backup; backup files were not private; the documented check against an earlier head was
+  not possible (now: anchors); two restores in one second shared a directory; a file system without locks stopped the
+  server; verification loaded the whole log; two documented commands were wrong. Details:
+  [docs/threat-model.md](docs/threat-model.md#security-review-40).
+- The 3.0 documentation of key rotation (ADR-013) is corrected: the agent drops an unconfirmed key only on
+  `bad_signature`.
+
 ## 3.0.0 — 2026-12-27
 
 Notifications, maintenance windows, correlation, group limits and agent key rotation, on the same safety model.

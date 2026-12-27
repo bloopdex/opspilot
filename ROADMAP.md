@@ -63,13 +63,13 @@ maintenance windows), FR-53 (health propagation and correlation), TLS certificat
 upgrade path from 1.0.
 
 **Acceptance criteria**
-- `opspilot-server backup` / `restore` with integrity checks, covering the database and the signing key.
-- Audit log with a hash chain and a `verify` command.
-- An OpenAPI description of `/api/v1`, checked against the implementation in CI.
-- Measured baselines: agent idle footprint, and a control plane handling 200 simulated agents with p95 API latency
-  recorded. Benchmarks reproducible from the repository.
-- Upgrade tests from 1.0, 2.0 and 3.0 databases to 4.0.
-- A security review of every release-blocking finding, recorded in docs.
+- [x] `opspilot-server backup` / `restore` with integrity checks, covering the database and the signing key.
+- [x] Audit log with a hash chain and a `verify` command.
+- [x] An OpenAPI description of `/api/v1`, checked against the implementation in CI.
+- [x] Measured baselines: agent idle footprint, and a control plane handling 200 simulated agents with p95 API latency
+  recorded. Benchmarks reproducible from the repository ([docs/performance.md](docs/performance.md)).
+- [x] Upgrade tests from 1.0, 2.0 and 3.0 databases to 4.0 (written by the released binaries).
+- [x] A security review of every release-blocking finding, recorded in docs.
 
 ## Not planned
 

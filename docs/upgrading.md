@@ -40,6 +40,18 @@ previous agents.
 
 ## Version notes
 
+### 4.0.0
+
+- **Schema 3 → 4, automatic.** The audit table gains a `hash` column; the upgrade chains the existing records in
+  order (seconds even for large logs). Back up first: a 4.0 database cannot be opened by 3.0. Upgrades from databases
+  written by the released 1.0.0, 2.0.0 and 3.0.0 binaries are tested.
+- **`opspilot-server backup` and `restore`** replace the manual procedure ([backup-and-restore.md](backup-and-restore.md)).
+- **One server per data directory:** `serve` now holds `server.lock` in the data directory and refuses to start if
+  another server holds it.
+- **API v1 and agent protocol 1 are unchanged** except for `GET /audit/verify`. Agents of every earlier version keep
+  working.
+- `docs/openapi.json` describes the API.
+
 ### 3.0.0
 
 - **Schema 2 → 3, automatic.** New tables for notification channels, deliveries, maintenance windows and user

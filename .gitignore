@@ -11,3 +11,4 @@ web/test-results/
 web/playwright-report/
 *.tsbuildinfo
 /web/e2e/.state.json
+!crates/opspilot-server/tests/fixtures/*.db

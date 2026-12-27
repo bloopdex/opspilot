@@ -1,7 +1,8 @@
 # HTTP API v1
 
 The dashboard and the CLI use the same JSON API under `/api/v1`. Agents use a separate signed protocol under
-`/agent/v1` ([agent-architecture.md](agent-architecture.md)).
+`/agent/v1` ([agent-architecture.md](agent-architecture.md)). [openapi.json](openapi.json) (OpenAPI 3.1, 4.0) describes
+every operation, its role and its request body; a test keeps it in step with the server's routes and request types.
 
 ## Conventions
 
@@ -155,6 +156,7 @@ while it lasts).
 |---|---|---|---|
 | GET | `/overview` | viewer | server counts by status, attention reasons, checks, active and failed executions, emergency stop; since 2.0 `alerts`, `incidents`, `pending_approvals`, `running_runs`; since 3.0 `maintenance` (active windows) |
 | GET | `/audit?actor=&action=` | admin | paged |
+| GET | `/audit/verify?anchor=<id>:<hash>` | admin | 4.0: recomputes the audit hash chain: `{intact, records, last_id, head, anchor, anchor_matches, broken_at, reason}`. Note `anchor` elsewhere and pass it later: a removal at the end, or a chain rebuilt after an edit, only shows there. One verification at a time (409) |
 | GET | `/system/info` | viewer | version, protocol range, schema version, transport, uptime, emergency stop, control-plane public key |
 | GET, PUT | `/system/policy` | viewer / admin | `{"required_role": {"observe": "operator", "operate": "operator", "disruptive": "admin"}, "approval": {"observe": false, "operate": false, "disruptive": false}, "min_agent_version": null}` (`approval` since 2.0; `min_agent_version` since 3.0: `major.minor.patch`, `""` removes it. Older or unknown agents get `agent.outdated: true` and an overview attention reason; they keep working) |
 | POST | `/system/emergency-stop` | admin | `{enabled: bool, reason?}` |
@@ -163,13 +165,13 @@ while it lasts).
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
-| GET | `/channels` | viewer | `{id, name, kind, url_hint, min_severity, enabled, rules, last_sent_at, failed_last_day}`. The URL itself is never returned |
+| GET | `/channels` | operator | `{id, name, kind, url_hint, min_severity, enabled, rules, last_sent_at, failed_last_day}`. The URL itself is never returned |
 | POST | `/channels` | admin | `{name, kind: webhook\|slack\|discord\|ntfy, url, min_severity?: minor\|major\|critical, enabled?}`; `url` is http(s) with a host, at most 2000 characters, stored encrypted |
 | PUT, DELETE | `/channels/{id}` | admin | PUT: `{url?, min_severity?, enabled?}` (name and kind are fixed) |
 | POST | `/channels/{id}/test` | admin | queues a test message (202); at most 10 a minute |
 | GET | `/notifications` | operator | the last 100 deliveries: `{id, channel, alert_id, event: firing\|resolved\|test, status: pending\|sent\|failed, attempts, error, created_at, sent_at}` |
-| GET, POST | `/maintenance` | viewer / operator | create: `{name, server_id? \| group_id? (neither: everything), starts_at? (Unix seconds, default now, ≤ 90 days ahead), duration_minutes (5–10080), block_automation? (default true), reason?}` → 201 `{id}`. List: windows not ended more than 7 days ago, with `state: scheduled\|active\|ended` |
-| DELETE | `/maintenance/{id}` | operator | ends an active window now, removes a scheduled one |
+| GET, POST | `/maintenance` | viewer / operator | create: `{name, server_id? \| group_id? (neither: everything), starts_at? (Unix seconds, default now, ≤ 90 days ahead), duration_minutes (5–10080), block_automation? (default true for an administrator; only an administrator may set it), reason?}` → 201 `{id}`. A window on every server needs an administrator; a group-limited user names one of their servers or groups. List: windows not ended more than 7 days ago, with `state: scheduled\|active\|ended` |
+| DELETE | `/maintenance/{id}` | operator | its creator or an administrator: ends an active window now, removes a scheduled one |
 | GET | `/reports?days=1–30&format=json\|csv` | viewer | availability per check, executions by status and class, runs by status, incidents opened and resolved with mean times to acknowledge and resolve (`mtta_secs`, `mttr_secs`). CSV: `section,item,metric,value`, every field quoted, a leading `= + - @` prefixed with `'` |
 
 Webhook channels receive the JSON payload `{event, alert, rule, subject, severity, message, value, incident, at,

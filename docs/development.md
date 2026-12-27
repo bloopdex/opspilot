@@ -41,9 +41,10 @@ cp packaging/agent.toml.example ./agent.toml       # then allow what you want to
 | Command | Runs |
 |---|---|
 | `cargo test -p opspilot-core` | Catalog validation, policy parsing and authorization, signatures |
-| `cargo test -p opspilot-server` | Store, engine, checks against real sockets, and the in-process API suite with a simulated signed agent |
+| `cargo test -p opspilot-server` | Store (migrations, audit chain), backup and restore, engine, checks against real sockets, the in-process API suites (1.0–4.0) with a simulated signed agent, upgrades of databases written by the released 1.0.0, 2.0.0 and 3.0.0 binaries (`tests/fixtures`, made by `scripts/make-upgrade-fixture.sh`), and `docs/openapi.json` against the routes and request types |
 | `cargo test -p opspilot-agent` | argv runner (no shell, timeouts, output caps), job verification, ledger, metrics |
-| `cargo build --workspace && cargo test -p opspilot-e2e` | Real server, agent and CLI processes |
+| `cargo build --workspace && cargo test -p opspilot-e2e` | Real server, agent and CLI processes, including backup, restore and audit verification |
+| `cargo build --release --workspace && cargo test --release -p opspilot-e2e --test load -- --ignored --nocapture --test-threads 1` | Performance baselines (NFR-3, NFR-4), by hand; results in [performance.md](performance.md) |
 | `cd web && npm test` | Dashboard unit tests (Vitest, jsdom) |
 | `cd web && npx playwright test` | Browser end-to-end with axe, against a real server and agent (needs both builds) |
 

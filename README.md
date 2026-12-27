@@ -15,12 +15,12 @@ There is no shell anywhere. Commands are argv arrays that the host defines, with
 request records who asked, why, and why it was allowed. Jobs are signed. An agent runs a job at most once, and a job
 whose outcome is unknown is reported as *lost*, never as a success.
 
-> Status: **3.0.0**. Inventory, monitoring, checks, remote operations, procedures, approvals, automation, alerts,
-> incidents and dependencies, notifications, maintenance windows, correlation, group limits, agent key rotation and
-> reports, from the dashboard and the CLI. A tamper-evident audit log, backup commands and OpenAPI are planned for
-> 4.0 ([ROADMAP.md](ROADMAP.md)).
+> Status: **4.0.0**. Inventory, monitoring, checks, remote operations, procedures, approvals, automation, alerts,
+> incidents and dependencies, notifications, maintenance windows, correlation, group limits, agent key rotation,
+> reports, a tamper-evident audit log and online backups, from the dashboard and the CLI. The API is described in
+> [docs/openapi.json](docs/openapi.json); measured baselines are in [docs/performance.md](docs/performance.md).
 
-## What it does (3.0)
+## What it does (4.0)
 
 | Area | Included |
 |---|---|
@@ -33,7 +33,8 @@ whose outcome is unknown is reported as *lost*, never as a success.
 | Incidents | Alert rules (metric, check, agent offline), incidents with a timeline, related alerts grouped into one incident, resources with dependencies and propagated health, and the impact of an action shown before you confirm it |
 | Notifications | Webhook, Slack, Discord and ntfy channels per alert rule, URLs encrypted at rest, retried delivery with a log; maintenance windows hold alerts back |
 | Reports | Availability, executions, runs and incident response times per period, with CSV export |
-| Safety | A second person's approval per class or procedure, risk classes, a role policy, typed confirmation, the emergency stop, the agent's local policy, signed jobs, at-most-once execution, an audit log |
+| Safety | A second person's approval per class or procedure, risk classes, a role policy, typed confirmation, the emergency stop, the agent's local policy, signed jobs, at-most-once execution, an audit log that is a verifiable hash chain |
+| Operations of OpsPilot itself | Online backup and checked restore, upgrades tested from every release, an OpenAPI description |
 | Access | Users with viewer, operator and admin roles, optionally limited to server groups; API tokens for the CLI; CSRF-protected sessions; agent key rotation and a minimum agent version |
 
 It does not replace Prometheus, Ansible or a full RMM. See [docs/research/phase-0-research.md](docs/research/phase-0-research.md)

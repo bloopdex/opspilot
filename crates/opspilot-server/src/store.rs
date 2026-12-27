@@ -422,6 +422,10 @@ ALTER TABLE automations ADD COLUMN daily_at TEXT;
 ALTER TABLE automations ADD COLUMN cooldown_minutes INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE automations ADD COLUMN cooldown_until INTEGER;
 "#,
+    // 4 — v4.0: the audit log becomes a hash chain (FR-61); existing records are chained by [`chain_audit`].
+    r#"
+ALTER TABLE audit ADD COLUMN hash TEXT;
+"#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
@@ -446,6 +450,9 @@ pub fn migrate(c: &mut Connection) -> rusqlite::Result<()> {
     for (i, m) in MIGRATIONS.iter().enumerate().skip(v) {
         let tx = c.transaction()?;
         tx.execute_batch(m)?;
+        if i == 3 {
+            chain_audit(&tx)?;
+        }
         tx.pragma_update(None, "user_version", (i + 1) as i64)?;
         tx.commit()?;
     }
@@ -520,12 +527,217 @@ pub struct Audit<'a> {
 
 pub fn audit(c: &Connection, a: Audit) {
     // An audit failure must not hide the action's own result; it is reported on stderr instead.
-    if let Err(e) = c.execute(
-        "INSERT INTO audit (at, actor, action, target, outcome, ip, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![now(), a.actor, a.action, a.target, a.outcome, a.ip, a.detail],
-    ) {
-        eprintln!("opspilot-server: cannot write audit record {}: {e}", a.action);
+    if let Err(e) = append_audit(c, &a) {
+        eprintln!(
+            "opspilot-server: cannot write audit record {}: {e}",
+            a.action
+        );
     }
+}
+
+/// One record's hash: SHA-256 over the previous record's hash and this record's fields (FR-61).
+#[allow(clippy::too_many_arguments)]
+fn audit_hash(
+    prev: &str,
+    id: i64,
+    at: i64,
+    actor: Option<&str>,
+    action: &str,
+    target: Option<&str>,
+    outcome: &str,
+    ip: Option<&str>,
+    detail: Option<&str>,
+) -> String {
+    let canon =
+        serde_json::json!([prev, id, at, actor, action, target, outcome, ip, detail]).to_string();
+    opspilot_core::sign::sha256_hex(canon.as_bytes())
+}
+
+fn last_audit_hash(c: &Connection) -> rusqlite::Result<String> {
+    Ok(
+        c.query_row("SELECT hash FROM audit ORDER BY id DESC LIMIT 1", [], |r| {
+            r.get::<_, Option<String>>(0)
+        })
+        .optional()?
+        .flatten()
+        .unwrap_or_default(),
+    )
+}
+
+/// Appends a record linked to the last one. Inside a caller's transaction it uses a savepoint; otherwise it takes the
+/// write lock first, so a second process (`reset-password`) cannot fork the chain.
+fn append_audit(c: &Connection, a: &Audit) -> rusqlite::Result<()> {
+    let own = c.is_autocommit();
+    c.execute_batch(if own {
+        "BEGIN IMMEDIATE"
+    } else {
+        "SAVEPOINT audit"
+    })?;
+    let r = (|| {
+        let prev = last_audit_hash(c)?;
+        let at = now();
+        c.execute(
+            "INSERT INTO audit (at, actor, action, target, outcome, ip, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![at, a.actor, a.action, a.target, a.outcome, a.ip, a.detail],
+        )?;
+        let id = c.last_insert_rowid();
+        let h = audit_hash(
+            &prev,
+            id,
+            at,
+            a.actor,
+            a.action,
+            a.target.as_deref(),
+            a.outcome,
+            a.ip,
+            a.detail.as_deref(),
+        );
+        c.execute("UPDATE audit SET hash = ?1 WHERE id = ?2", params![h, id])?;
+        Ok(())
+    })();
+    let end = match (&r, own) {
+        (Ok(()), true) => "COMMIT",
+        (Ok(()), false) => "RELEASE audit",
+        (Err(_), true) => "ROLLBACK",
+        (Err(_), false) => "ROLLBACK TO audit; RELEASE audit",
+    };
+    let ended = c.execute_batch(end);
+    // A failed COMMIT (a full disk) must not leave the shared connection inside our transaction.
+    if own && !c.is_autocommit() {
+        let _ = c.execute_batch("ROLLBACK");
+    }
+    ended?;
+    r
+}
+
+type AuditRow = (
+    i64,
+    i64,
+    Option<String>,
+    String,
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+const AUDIT_ROWS: &str =
+    "SELECT id, at, actor, action, target, outcome, ip, detail, hash FROM audit ORDER BY id";
+
+fn audit_row(r: &rusqlite::Row) -> rusqlite::Result<AuditRow> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        r.get(8)?,
+    ))
+}
+
+fn row_hash(prev: &str, r: &AuditRow) -> String {
+    audit_hash(
+        prev,
+        r.0,
+        r.1,
+        r.2.as_deref(),
+        &r.3,
+        r.4.as_deref(),
+        &r.5,
+        r.6.as_deref(),
+        r.7.as_deref(),
+    )
+}
+
+/// Migration 4: chains the records written before 4.0, in order.
+fn chain_audit(c: &Connection) -> rusqlite::Result<()> {
+    let rows: Vec<AuditRow> = c
+        .prepare(AUDIT_ROWS)?
+        .query_map([], audit_row)?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut prev = String::new();
+    for r in rows {
+        prev = row_hash(&prev, &r);
+        c.execute(
+            "UPDATE audit SET hash = ?1 WHERE id = ?2",
+            params![prev, r.0],
+        )?;
+    }
+    Ok(())
+}
+
+/// The result of checking the audit chain.
+pub struct AuditCheck {
+    pub records: i64,
+    pub last_id: i64,
+    /// The last record's hash: note it somewhere else to detect, later, that records were removed from the end.
+    pub head: String,
+    /// The first record that does not match, and why.
+    pub problem: Option<(i64, String)>,
+    /// With an anchor (a record id and its hash, noted earlier): whether that record is still there with that hash.
+    pub anchor_ok: Option<bool>,
+}
+
+/// `<id>:<hash>` as printed at start and by `verify-audit`.
+pub fn parse_anchor(s: &str) -> Option<(i64, String)> {
+    let (id, h) = s.split_once(':')?;
+    let ok = h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit());
+    ok.then(|| Some((id.parse().ok()?, h.to_ascii_lowercase())))
+        .flatten()
+}
+
+/// Recomputes the chain from the first record. A changed, inserted or removed record breaks it at that point (a
+/// removal at the end shows only against a head noted earlier).
+pub fn verify_audit(c: &Connection) -> rusqlite::Result<AuditCheck> {
+    verify_audit_from(c, None)
+}
+
+/// As [`verify_audit`], also checking an earlier `(id, hash)`: a removal at the end, or a chain rebuilt after an edit,
+/// shows there. Rows are streamed, not loaded at once.
+pub fn verify_audit_from(
+    c: &Connection,
+    anchor: Option<&(i64, String)>,
+) -> rusqlite::Result<AuditCheck> {
+    let mut st = c.prepare(AUDIT_ROWS)?;
+    let mut prev = String::new();
+    let mut problem = None;
+    let (mut records, mut last_id) = (0, 0);
+    let mut anchor_ok = anchor.map(|_| false);
+    for r in st.query_map([], audit_row)? {
+        let r = r?;
+        records += 1;
+        last_id = r.0;
+        if let Some((id, h)) = anchor
+            && r.0 == *id
+        {
+            anchor_ok = Some(r.8.as_deref() == Some(h.as_str()));
+        }
+        let want = row_hash(&prev, &r);
+        if problem.is_none() {
+            match &r.8 {
+                None => problem = Some((r.0, "the record has no hash: it was added outside OpsPilot".to_string())),
+                Some(h) if *h != want => {
+                    problem = Some((
+                        r.0,
+                        "the record does not match its hash: it, or the record before it, was changed or removed".to_string(),
+                    ))
+                }
+                _ => {}
+            }
+        }
+        prev = r.8.clone().unwrap_or(want);
+    }
+    Ok(AuditCheck {
+        records,
+        last_id,
+        head: prev,
+        problem,
+        anchor_ok,
+    })
 }
 
 /// One entry on an incident's timeline. Like the audit log, a failure is reported, not propagated.
@@ -636,6 +848,97 @@ mod tests {
             )
             .unwrap();
         assert_eq!(tables, 4);
+    }
+
+    /// FR-61: records written before 4.0 are chained on upgrade; a changed, removed or added record is found.
+    #[test]
+    fn the_audit_log_is_a_hash_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.db");
+        {
+            let mut c = Connection::open(&path).unwrap();
+            let tx = c.transaction().unwrap();
+            for m in &MIGRATIONS[..3] {
+                tx.execute_batch(m).unwrap();
+            }
+            tx.pragma_update(None, "user_version", 3).unwrap();
+            tx.commit().unwrap();
+            c.execute_batch(
+                "INSERT INTO audit (at, actor, action, outcome) VALUES (1, 'admin', 'login', 'ok'), (2, 'admin', 'logout', 'ok');",
+            )
+            .unwrap();
+        }
+        let c = open(&path).unwrap();
+        let ok = verify_audit(&c).unwrap();
+        assert_eq!((ok.records, ok.problem.is_none()), (2, true));
+        let rec = |c: &Connection, action: &str| {
+            audit(
+                c,
+                Audit {
+                    actor: Some("op"),
+                    action,
+                    target: None,
+                    outcome: "ok",
+                    ip: None,
+                    detail: Some("d".into()),
+                },
+            )
+        };
+        rec(&c, "a3");
+        {
+            // Inside a caller's transaction, through a savepoint.
+            let tx = c.unchecked_transaction().unwrap();
+            rec(&tx, "a4");
+            tx.commit().unwrap();
+        }
+        rec(&c, "a5");
+        let good = verify_audit(&c).unwrap();
+        assert_eq!((good.records, good.last_id), (5, 5));
+        assert!(good.problem.is_none(), "{:?}", good.problem);
+        assert_ne!(good.head, ok.head);
+        assert_eq!(
+            parse_anchor(&format!("5:{}", good.head)),
+            Some((5, good.head.clone()))
+        );
+        assert_eq!(parse_anchor("5:abc"), None);
+        assert_eq!(parse_anchor(&good.head), None);
+        let broken = |sql: &str| {
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path().join("c.db");
+            c.execute("VACUUM INTO ?1", [p.to_str().unwrap()]).unwrap();
+            let x = Connection::open(&p).unwrap();
+            x.execute_batch(sql).unwrap();
+            verify_audit(&x).unwrap().problem
+        };
+        assert_eq!(
+            broken("UPDATE audit SET actor = 'mallory' WHERE id = 3")
+                .unwrap()
+                .0,
+            3
+        );
+        assert_eq!(broken("DELETE FROM audit WHERE id = 2").unwrap().0, 3);
+        assert_eq!(
+            broken("INSERT INTO audit (at, action, outcome) VALUES (9, 'x', 'ok')")
+                .unwrap()
+                .0,
+            6
+        );
+        // Removing the last record keeps the chain valid: only an anchor noted earlier shows it.
+        let anchor = (good.last_id, good.head.clone());
+        assert_eq!(
+            verify_audit_from(&c, Some(&anchor)).unwrap().anchor_ok,
+            Some(true)
+        );
+        let tail = {
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path().join("c.db");
+            c.execute("VACUUM INTO ?1", [p.to_str().unwrap()]).unwrap();
+            let x = Connection::open(&p).unwrap();
+            x.execute_batch("DELETE FROM audit WHERE id = 5").unwrap();
+            verify_audit_from(&x, Some(&anchor)).unwrap()
+        };
+        assert!(tail.problem.is_none());
+        assert_eq!(tail.anchor_ok, Some(false));
     }
 
     #[test]

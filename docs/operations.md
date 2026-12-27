@@ -190,6 +190,12 @@ throughout.
 
 **Audit log** (admin) lists security-relevant events, newest first. See [security.md](security.md#audit-log).
 
+Since 4.0 the records form a hash chain. `opspilot audit-verify` (admin) or `opspilot-server verify-audit` on the host
+recomputes it and names the first record that was changed, inserted or removed. Both print an **anchor**, `<last id>:<head>`,
+and the server prints one at every start (`audit log: N record(s); anchor …`); backups record one too. Keep anchors
+outside the server (the service log, a ticket). Later, `opspilot audit-verify --anchor <id>:<hash>` checks that the
+record is still there unchanged: that is what shows records removed from the end, or a chain rebuilt after an edit.
+
 ## Housekeeping
 
 The control plane runs a background tick every 5 s: it expires queued jobs, marks overdue dispatched jobs as lost,

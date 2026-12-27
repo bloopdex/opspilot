@@ -3,6 +3,7 @@
 
 mod alerting;
 mod api;
+mod backup;
 mod config;
 mod controls;
 mod crypto;
@@ -47,6 +48,36 @@ enum Command {
         #[arg(long)]
         create_admin: bool,
     },
+    /// Write a consistent backup (database, signing key, secrets key, manifest) into an empty directory. Safe while
+    /// the server runs.
+    Backup {
+        #[arg(long, env = "OPSPILOT_DATA_DIR", default_value = "opspilot-data")]
+        data_dir: std::path::PathBuf,
+        /// The directory to write; it must not exist or be empty.
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
+    /// Check a backup and put it in place (the server must be stopped). Replaced files are kept in
+    /// pre-restore-<time>.
+    Restore {
+        #[arg(long, env = "OPSPILOT_DATA_DIR", default_value = "opspilot-data")]
+        data_dir: std::path::PathBuf,
+        /// A directory written by `backup`.
+        #[arg(long)]
+        from: std::path::PathBuf,
+        /// Restore even though the backup's audit log is broken (for example to investigate it).
+        #[arg(long)]
+        accept_broken_audit: bool,
+    },
+    /// Check the audit log's hash chain. Exit 0 if intact, 1 if broken (or the anchor no longer matches); prints
+    /// `<last id>:<head>` to note elsewhere.
+    VerifyAudit {
+        #[arg(long, env = "OPSPILOT_DATA_DIR", default_value = "opspilot-data")]
+        data_dir: std::path::PathBuf,
+        /// `<id>:<hash>` noted earlier (start log, backup manifest, an earlier verify-audit): is it still there?
+        #[arg(long, value_parser = |s: &str| store::parse_anchor(s).ok_or("expected <id>:<64 hex digits>"))]
+        anchor: Option<(i64, String)>,
+    },
     /// Exit 0 if the server at --bind answers /healthz (for container health checks; no curl needed).
     Health {
         #[arg(long, env = "OPSPILOT_BIND", default_value = "127.0.0.1:8080")]
@@ -67,6 +98,39 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        Command::Backup { data_dir, out } => done(backup::backup(&data_dir, &out)),
+        Command::Restore {
+            data_dir,
+            from,
+            accept_broken_audit,
+        } => done(backup::restore(&data_dir, &from, accept_broken_audit)),
+        Command::VerifyAudit { data_dir, anchor } => {
+            let c = rusqlite::Connection::open_with_flags(
+                data_dir.join("state.db"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            );
+            match c.and_then(|c| store::verify_audit_from(&c, anchor.as_ref())) {
+                Ok(a) => {
+                    println!("{} record(s); anchor {}:{}", a.records, a.last_id, a.head);
+                    let mut code = ExitCode::SUCCESS;
+                    if let Some((id, why)) = a.problem {
+                        eprintln!("opspilot-server: broken at record {id}: {why}");
+                        code = ExitCode::from(1);
+                    }
+                    if a.anchor_ok == Some(false) {
+                        eprintln!(
+                            "opspilot-server: the anchor no longer matches: that record was removed or the chain was rebuilt"
+                        );
+                        code = ExitCode::from(1);
+                    }
+                    code
+                }
+                Err(e) => {
+                    eprintln!("opspilot-server: {e}");
+                    ExitCode::from(2)
+                }
+            }
+        }
         Command::ResetPassword {
             data_dir,
             user,
@@ -92,6 +156,19 @@ fn main() -> ExitCode {
                     ExitCode::from(2)
                 }
             }
+        }
+    }
+}
+
+fn done(r: Result<String, String>) -> ExitCode {
+    match r {
+        Ok(m) => {
+            println!("{m}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("opspilot-server: {e}");
+            ExitCode::from(2)
         }
     }
 }
@@ -143,6 +220,10 @@ fn serve(settings: config::Settings) -> ExitCode {
             settings.data_dir.display()
         ));
     }
+    let _lock = match backup::lock(&settings.data_dir) {
+        Ok(l) => l,
+        Err(e) => return fail(e),
+    };
     let tls = match (&settings.tls_cert, &settings.tls_key) {
         (Some(c), Some(k)) => match tls_config(c, k) {
             Ok(t) => Some(t),
@@ -176,6 +257,19 @@ fn serve(settings: config::Settings) -> ExitCode {
         eprintln!(
             "opspilot-server: warning: {unreadable} notification channel URL(s) cannot be read with secrets.key; restore the key from the backup taken with state.db, or enter the URLs again"
         );
+    }
+    // The head goes to the service log, a record outside the database of where the chain stood (FR-61).
+    match store::verify_audit(&db) {
+        Ok(a) => match a.problem {
+            None => eprintln!(
+                "opspilot-server: audit log: {} record(s); anchor {}:{}",
+                a.records, a.last_id, a.head
+            ),
+            Some((id, why)) => {
+                eprintln!("opspilot-server: warning: the audit log is broken at record {id}: {why}")
+            }
+        },
+        Err(e) => eprintln!("opspilot-server: cannot check the audit log: {e}"),
     }
     // Jobs whose deadline passed while the server was down end now, before agents reconnect.
     if let Ok(n) = engine::sweep_jobs(&db, store::now())
