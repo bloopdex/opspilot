@@ -1,0 +1,12 @@
+/target
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+/opspilot-data/
+/agent-data/
+node_modules/
+web/dist/
+web/test-results/
+web/playwright-report/
+*.tsbuildinfo

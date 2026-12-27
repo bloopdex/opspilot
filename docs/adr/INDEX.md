@@ -1,0 +1,14 @@
+# Architecture decision records
+
+| ADR | Title | Status |
+|---|---|---|
+| [001](001-product-position.md) | Product position — safe execution first, monitoring enough to act | accepted |
+| [002](002-rust-single-binaries.md) | Rust for control plane, agent and CLI | accepted |
+| [003](003-sqlite-state.md) | SQLite (WAL) for control-plane state | accepted |
+| [004](004-agent-pull-over-https.md) | Agents connect out over HTTPS and long-poll for jobs | accepted |
+| [005](005-agent-identity-and-signatures.md) | Per-agent Ed25519 keys, signed requests, signed jobs | accepted |
+| [006](006-typed-capabilities-and-agent-policy.md) | Typed action catalog, enforced twice; never a shell | accepted |
+| [007](007-dashboard-stack.md) | Dashboard — React, Vite, Tailwind, served by the control plane | accepted |
+| [008](008-metrics-sampling.md) | Host metrics sampled by the agent, stored downsampled in SQLite | accepted |
+
+Format: Context/Problem → Options → Decision → Why → Consequences → Revisit when (SoT §17).
