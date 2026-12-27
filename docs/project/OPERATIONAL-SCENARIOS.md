@@ -34,8 +34,14 @@ killed with SIGKILL. The control plane's TCP check goes down, the alert rule fir
 receiver gets the `firing` message, the alert-triggered automation runs `restart-demo-web`: `service.restart` through
 the agent, `sudo -n` and the sudoers line `install-agent.sh` printed, then a wait step until the check is up. The
 service is active again, the alert resolves, the receiver gets `resolved`, and the incident's timeline holds the run.
-Impact (which resources depend on the failed one) is covered by the in-process suites, where resources and
-dependencies are declared.
+In CI run 52155555504 the service was active again 34 s after the step began (that includes setting up the
+channel, procedure, rule and automation), and the incident's timeline read: opened → alert #1 firing (connection
+refused) → run #1 restart-demo-web → execution service.restart unit=demo-web.service on host-2 → run succeeded →
+alert resolved. Impact (which resources depend on the failed one) is covered by the in-process suites, where resources
+and dependencies are declared.
+
+**Failures found:** none in the product. Writing the test found that docs/api.md named an incident's timeline
+`events`; it is `timeline` (fixed).
 
 **Gaps:** the operator still resolves the incident by hand (by design: recovery of the check does not prove the
 incident is over). Impact needs resources and dependencies declared first; nothing is discovered.
