@@ -359,6 +359,69 @@ CREATE TABLE incident_resources (
 ALTER TABLE executions ADD COLUMN run_id INTEGER REFERENCES runs (id) ON DELETE SET NULL;
 ALTER TABLE executions ADD COLUMN incident_id INTEGER REFERENCES incidents (id) ON DELETE SET NULL;
 "#,
+    // 3: notifications, maintenance windows, group scopes, key rotation, certificate expiry, automation schedules.
+    r#"
+CREATE TABLE channels (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    kind TEXT NOT NULL CHECK (kind IN ('webhook', 'slack', 'discord', 'ntfy')),
+    url_sealed BLOB NOT NULL,
+    url_hint TEXT NOT NULL,
+    min_severity TEXT NOT NULL DEFAULT 'minor' CHECK (min_severity IN ('minor', 'major', 'critical')),
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE rule_channels (
+    rule_id INTEGER NOT NULL REFERENCES alert_rules (id) ON DELETE CASCADE,
+    channel_id INTEGER NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+    PRIMARY KEY (rule_id, channel_id)
+);
+CREATE TABLE notifications (
+    id INTEGER PRIMARY KEY,
+    channel_id INTEGER NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+    alert_id INTEGER REFERENCES alerts (id) ON DELETE SET NULL,
+    event TEXT NOT NULL CHECK (event IN ('firing', 'resolved', 'test')),
+    payload TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'sent', 'failed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_at INTEGER NOT NULL,
+    last_error TEXT,
+    created_at INTEGER NOT NULL,
+    sent_at INTEGER
+);
+CREATE INDEX notifications_due ON notifications (status, next_at);
+CREATE TABLE maintenance (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    server_id INTEGER REFERENCES servers (id) ON DELETE CASCADE,
+    group_id INTEGER REFERENCES groups (id) ON DELETE CASCADE,
+    starts_at INTEGER NOT NULL,
+    ends_at INTEGER NOT NULL,
+    block_automation INTEGER NOT NULL DEFAULT 1,
+    reason TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    CHECK (ends_at > starts_at),
+    CHECK (server_id IS NULL OR group_id IS NULL)
+);
+CREATE INDEX maintenance_by_end ON maintenance (ends_at);
+CREATE TABLE user_groups (
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    group_id INTEGER NOT NULL REFERENCES groups (id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, group_id)
+);
+-- A scoped user sees and acts on the servers of its groups only; with no group left, on none.
+ALTER TABLE users ADD COLUMN scoped INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE checks ADD COLUMN cert_warn_days INTEGER;
+ALTER TABLE checks ADD COLUMN cert_expires_at INTEGER;
+ALTER TABLE servers ADD COLUMN rotate_requested_at INTEGER;
+ALTER TABLE servers ADD COLUMN key_rotated_at INTEGER;
+ALTER TABLE automations ADD COLUMN daily_at TEXT;
+ALTER TABLE automations ADD COLUMN cooldown_minutes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE automations ADD COLUMN cooldown_until INTEGER;
+"#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
@@ -527,7 +590,7 @@ mod tests {
             .unwrap();
         }
         let c = open(&path).unwrap();
-        assert_eq!(schema_version(&c).unwrap(), 2);
+        assert_eq!(schema_version(&c).unwrap(), MIGRATIONS.len() as i64);
         let (name, run): (String, Option<i64>) = c
             .query_row(
                 "SELECT server_name, run_id FROM executions WHERE job_id = 'job_1'",
@@ -536,6 +599,43 @@ mod tests {
             )
             .unwrap();
         assert_eq!((name.as_str(), run), ("web-1", None));
+    }
+
+    /// 2.0 → 3.0: existing users stay unlimited, checks keep working without a certificate warning.
+    #[test]
+    fn a_version_2_database_upgrades() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.db");
+        {
+            let mut c = Connection::open(&path).unwrap();
+            let tx = c.transaction().unwrap();
+            tx.execute_batch(MIGRATIONS[0]).unwrap();
+            tx.execute_batch(MIGRATIONS[1]).unwrap();
+            tx.pragma_update(None, "user_version", 2).unwrap();
+            tx.commit().unwrap();
+            c.execute_batch(
+                "INSERT INTO users (username, password_hash, role, created_at, password_changed_at) VALUES ('op', 'x', 'operator', 1, 1);
+                 INSERT INTO checks (name, kind, target, interval_secs, timeout_secs, created_at) VALUES ('web', 'tcp', 'a:1', 30, 5, 1);",
+            )
+            .unwrap();
+        }
+        let c = open(&path).unwrap();
+        assert_eq!(schema_version(&c).unwrap(), MIGRATIONS.len() as i64);
+        let scoped: bool = c
+            .query_row("SELECT scoped FROM users", [], |r| r.get(0))
+            .unwrap();
+        let warn: Option<i64> = c
+            .query_row("SELECT cert_warn_days FROM checks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((scoped, warn), (false, None));
+        let tables: i64 = c
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name IN ('channels', 'notifications', 'maintenance', 'user_groups')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 4);
     }
 
     #[test]

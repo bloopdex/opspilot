@@ -8,8 +8,10 @@ mod controls;
 mod crypto;
 mod engine;
 mod graph;
+mod notify;
 mod runs;
 mod store;
+mod tlscert;
 mod web;
 
 use clap::{Parser, Subcommand};
@@ -157,6 +159,10 @@ fn serve(settings: config::Settings) -> ExitCode {
         Ok(v) => v,
         Err(e) => return fail(e),
     };
+    let sealer = match crypto::load_sealer(&settings.data_dir) {
+        Ok(v) => v,
+        Err(e) => return fail(e),
+    };
     // Jobs whose deadline passed while the server was down end now, before agents reconnect.
     if let Ok(n) = engine::sweep_jobs(&db, store::now())
         && n > 0
@@ -164,7 +170,7 @@ fn serve(settings: config::Settings) -> ExitCode {
         eprintln!("opspilot-server: {n} job(s) expired or were lost while the server was stopped");
     }
     let bind = settings.bind;
-    let state = api::AppState::new(settings, transport, db, signer);
+    let state = api::AppState::new(settings, transport, db, signer, sealer);
     let scheme = if tls.is_some() { "https" } else { "http" };
     match api::prepare_setup(&state) {
         Ok(Some(token)) => eprintln!(
@@ -198,6 +204,7 @@ fn serve(settings: config::Settings) -> ExitCode {
         tokio::spawn(engine::housekeeping(state.clone()));
         tokio::spawn(engine::checker(state.clone()));
         tokio::spawn(runs::engine(state.clone()));
+        tokio::spawn(notify::engine(state.clone()));
         tokio::spawn(alerting::engine(state.clone()));
         let app = api::router(state.clone());
         eprintln!(

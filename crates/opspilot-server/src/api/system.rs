@@ -51,14 +51,20 @@ async fn info(State(s): State<Shared>, _a: Auth) -> ApiResult<Json<J>> {
 }
 
 /// One request answers "is my infrastructure healthy, what is running, what failed".
-async fn overview(State(s): State<Shared>, _a: Auth) -> ApiResult<Json<J>> {
+async fn overview(State(s): State<Shared>, a: Auth) -> ApiResult<Json<J>> {
     let db = s.db();
     let now = store::now();
+    // A user limited to server groups sees only those servers, their executions and their alerts.
+    let scope = a.scope(&db)?;
+    let in_scope = super::server_in_scope;
     let mut counts = std::collections::BTreeMap::<&str, i64>::new();
     let mut attention = vec![];
     {
-        let mut st = db.prepare("SELECT id, name, agent_id IS NOT NULL, revoked_at IS NOT NULL, last_seen, services, last_metrics FROM servers")?;
-        let rows = st.query_map([], |r| {
+        let mut st = db.prepare(&format!(
+            "SELECT id, name, agent_id IS NOT NULL, revoked_at IS NOT NULL, last_seen, services, last_metrics, agent_version FROM servers WHERE {}",
+            in_scope("id", 1)
+        ))?;
+        let rows = st.query_map([&scope], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
@@ -67,10 +73,12 @@ async fn overview(State(s): State<Shared>, _a: Auth) -> ApiResult<Json<J>> {
                 r.get::<_, Option<i64>>(4)?,
                 r.get::<_, Option<String>>(5)?,
                 r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<String>>(7)?,
             ))
         })?;
+        let min_agent = store::meta(&db, controls::MIN_AGENT_KEY)?;
         for row in rows {
-            let (id, name, enrolled, revoked, last_seen, services, metrics) = row?;
+            let (id, name, enrolled, revoked, last_seen, services, metrics, version) = row?;
             let status = engine::agent_status(enrolled, revoked, last_seen, now);
             *counts.entry(status).or_default() += 1;
             let mut reasons = vec![];
@@ -78,6 +86,14 @@ async fn overview(State(s): State<Shared>, _a: Auth) -> ApiResult<Json<J>> {
                 reasons.push(format!(
                     "agent {status}: last heartbeat {} s ago",
                     last_seen.map_or(0, |t| now - t)
+                ));
+            }
+            if enrolled && !revoked && controls::outdated(version.as_deref(), min_agent.as_deref())
+            {
+                reasons.push(format!(
+                    "agent {} is older than the minimum {}",
+                    version.as_deref().unwrap_or("of unknown version"),
+                    min_agent.as_deref().unwrap_or_default()
                 ));
             }
             if status == "online" {
@@ -130,36 +146,45 @@ async fn overview(State(s): State<Shared>, _a: Auth) -> ApiResult<Json<J>> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let exec = |sql: &str| -> rusqlite::Result<Vec<J>> {
         let mut st = db.prepare(sql)?;
-        st.query_map([now - 86_400], |r| {
+        st.query_map(rusqlite::params![now - 86_400, scope], |r| {
             Ok(json!({ "id": r.get::<_, i64>(0)?, "server": r.get::<_, String>(1)?, "summary": r.get::<_, String>(2)?,
                        "status": r.get::<_, String>(3)?, "requested_by": r.get::<_, String>(4)?, "created_at": iso(r.get(5)?),
                        "error": r.get::<_, Option<String>>(6)? }))
         })?
         .collect()
     };
-    let running = exec(
-        "SELECT id, server_name, summary, status, requested_by, created_at, error FROM executions WHERE status IN ('queued', 'dispatched') AND created_at >= ?1 - 864000 ORDER BY id DESC LIMIT 20",
-    )?;
-    let failed = exec(
-        "SELECT id, server_name, summary, status, requested_by, created_at, error FROM executions WHERE status IN ('failed', 'rejected', 'timed_out', 'lost', 'expired') AND created_at >= ?1 ORDER BY id DESC LIMIT 10",
-    )?;
+    let running = exec(&format!(
+        "SELECT id, server_name, summary, status, requested_by, created_at, error FROM executions WHERE status IN ('queued', 'dispatched') AND created_at >= ?1 - 864000 AND {} ORDER BY id DESC LIMIT 20",
+        in_scope("server_id", 2)
+    ))?;
+    let failed = exec(&format!(
+        "SELECT id, server_name, summary, status, requested_by, created_at, error FROM executions WHERE status IN ('failed', 'rejected', 'timed_out', 'lost', 'expired') AND created_at >= ?1 AND {} ORDER BY id DESC LIMIT 10",
+        in_scope("server_id", 2)
+    ))?;
     let (total24, ok24): (i64, i64) = db.query_row(
-        "SELECT count(*), count(*) FILTER (WHERE status = 'succeeded') FROM executions WHERE created_at >= ?1",
-        [now - 86_400],
+        &format!(
+            "SELECT count(*), count(*) FILTER (WHERE status = 'succeeded') FROM executions WHERE created_at >= ?1 AND {}",
+            in_scope("server_id", 2)
+        ),
+        rusqlite::params![now - 86_400, scope],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let list = |sql: &str,
                 f: fn(&rusqlite::Row) -> rusqlite::Result<J>|
      -> rusqlite::Result<Vec<J>> { db.prepare(sql)?.query_map([], f)?.collect() };
-    let alerts = list(
-        "SELECT id, rule_name, subject, severity, message, started_at, incident_id FROM alerts WHERE status = 'firing'
-         ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'major' THEN 1 ELSE 2 END, id DESC LIMIT 20",
-        |r| {
+    let alerts: Vec<J> = db
+        .prepare(&format!(
+            "SELECT id, rule_name, subject, severity, message, started_at, incident_id FROM alerts
+             WHERE status = 'firing' AND (server_id IS NULL OR {})
+             ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'major' THEN 1 ELSE 2 END, id DESC LIMIT 20",
+            in_scope("server_id", 1)
+        ))?
+        .query_map([&scope], |r| {
             Ok(json!({ "id": r.get::<_, i64>(0)?, "rule": r.get::<_, String>(1)?, "subject": r.get::<_, String>(2)?,
                        "severity": r.get::<_, String>(3)?, "message": r.get::<_, String>(4)?, "since": iso(r.get(5)?),
                        "incident_id": r.get::<_, Option<i64>>(6)? }))
-        },
-    )?;
+        })?
+        .collect::<rusqlite::Result<_>>()?;
     let incidents = list(
         "SELECT id, title, severity, status, created_at FROM incidents WHERE status <> 'resolved' ORDER BY id DESC LIMIT 10",
         |r| {
@@ -181,6 +206,7 @@ async fn overview(State(s): State<Shared>, _a: Auth) -> ApiResult<Json<J>> {
         "checks": { "up": checks.0, "down": checks.1, "unknown": checks.2, "failing": down_checks },
         "executions": { "active": running, "recent_failures": failed, "last_24h": { "total": total24, "succeeded": ok24 } },
         "emergency_stop": controls::emergency_stop(&db)?,
+        "maintenance": super::notifications::active(&db)?,
     })))
 }
 
@@ -228,7 +254,9 @@ fn policy_json(db: &rusqlite::Connection) -> ApiResult<J> {
             json!(controls::approval_required(db, c)?),
         );
     }
-    Ok(json!({ "required_role": roles, "approval": approval }))
+    Ok(
+        json!({ "required_role": roles, "approval": approval, "min_agent_version": store::meta(db, controls::MIN_AGENT_KEY)? }),
+    )
 }
 
 async fn get_policy(State(s): State<Shared>, _a: Auth) -> ApiResult<Json<J>> {
@@ -242,6 +270,8 @@ struct PolicyReq {
     /// Classes whose executions need a second person's approval.
     #[serde(default)]
     approval: std::collections::BTreeMap<String, bool>,
+    /// `major.minor.patch`; an empty string removes the minimum. Older agents are flagged, never refused.
+    min_agent_version: Option<String>,
 }
 
 async fn put_policy(
@@ -257,8 +287,20 @@ async fn put_policy(
     for (c, role) in &r.required_role {
         controls::set_required_role(&db, class(c)?, *role).map_err(ApiError::bad_request)?;
     }
+    if let Some(v) = &r.min_agent_version {
+        let v = v.trim();
+        if !v.is_empty() && controls::parse_version(v).is_none() {
+            return Err(ApiError::bad_request(
+                "min_agent_version is major.minor.patch, such as 3.0.0",
+            ));
+        }
+    }
     for (c, on) in &r.approval {
         controls::set_approval_required(&db, class(c)?, *on)?;
+    }
+    if let Some(v) = &r.min_agent_version {
+        let v = v.trim();
+        store::set_meta(&db, controls::MIN_AGENT_KEY, (!v.is_empty()).then_some(v))?;
     }
     let p = policy_json(&db)?;
     audit(
@@ -270,8 +312,8 @@ async fn put_policy(
             outcome: "ok",
             ip: Some(&a.ip),
             detail: Some(format!(
-                "roles {}, approval {}",
-                p["required_role"], p["approval"]
+                "roles {}, approval {}, minimum agent {}",
+                p["required_role"], p["approval"], p["min_agent_version"]
             )),
         },
     );

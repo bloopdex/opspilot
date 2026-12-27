@@ -23,6 +23,8 @@ rusqlite.workspace = true
 clap.workspace = true
 ureq.workspace = true
 rustls.workspace = true
+ring.workspace = true
+webpki-roots = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "original-uri"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "fs", "io-util"] }
 hyper = { version = "1", features = ["server", "http1"] }

@@ -62,6 +62,26 @@ impl StateDir {
         )
     }
 
+    /// A new key written before a rotation request, until the control plane confirms it.
+    pub fn pending_key(&self) -> Option<(opspilot_core::sign::Signer, PathBuf)> {
+        let p = self.root.join("agent.key.new");
+        let b = std::fs::read(&p).ok()?;
+        opspilot_core::sign::Signer::from_pkcs8(&b)
+            .ok()
+            .map(|k| (k, p))
+    }
+
+    pub fn write_pending_key(&self, pkcs8: &[u8]) -> std::io::Result<()> {
+        let p = self.root.join("agent.key.new");
+        let _ = std::fs::remove_file(&p);
+        write_private(&p, pkcs8)
+    }
+
+    /// The confirmed new key replaces the old one.
+    pub fn promote_pending_key(&self) -> std::io::Result<()> {
+        std::fs::rename(self.root.join("agent.key.new"), self.root.join("agent.key"))
+    }
+
     pub fn key(&self) -> Result<opspilot_core::sign::Signer, String> {
         let p = self.root.join("agent.key");
         let b = std::fs::read(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;

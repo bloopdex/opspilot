@@ -293,6 +293,32 @@ async fn start_run(
     } else {
         Role::Operator
     })?;
+    {
+        // Every step's server must be within a scoped user's groups.
+        let db = s.db();
+        if a.scope(&db)?.is_some() {
+            let raw: String = db
+                .query_row(
+                    "SELECT v.steps FROM procedures p JOIN procedure_versions v ON v.procedure_id = p.id AND v.version = p.version
+                     WHERE p.id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| ApiError::not_found("procedure"))?;
+            for step in serde_json::from_str::<Vec<Step>>(&raw).unwrap_or_default() {
+                if step.wait_for_check.is_none() {
+                    let sid = runs::server_id(&db, &step.server)?.unwrap_or(-1);
+                    a.see_server(&db, sid).map_err(|_| {
+                        ApiError::forbidden(format!(
+                            "step {}: its server is outside your server groups",
+                            step.name
+                        ))
+                    })?;
+                }
+            }
+        }
+    }
     if !r.dry_run && !s.allow("execute", &a.username, 60, 60) {
         return Err(ApiError::rate_limited());
     }
@@ -380,7 +406,26 @@ struct RunFilter {
     cursor: Option<i64>,
 }
 
-async fn list_runs(State(s): State<Shared>, _a: Auth, Q(f): Q<RunFilter>) -> ApiResult<Json<J>> {
+/// A user limited to server groups sees only the runs and approval requests they made (3.0).
+fn own_only(db: &Connection, a: &Auth) -> ApiResult<Option<String>> {
+    Ok(a.scope(db)?.map(|_| a.username.clone()))
+}
+
+fn run_visible(db: &Connection, a: &Auth, id: i64) -> ApiResult<()> {
+    if let Some(me) = own_only(db, a)? {
+        let by: Option<String> = db
+            .query_row("SELECT requested_by FROM runs WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if by.as_deref() != Some(me.as_str()) {
+            return Err(ApiError::not_found("run"));
+        }
+    }
+    Ok(())
+}
+
+async fn list_runs(State(s): State<Shared>, a: Auth, Q(f): Q<RunFilter>) -> ApiResult<Json<J>> {
     let page = Page {
         limit: f.limit,
         cursor: f.cursor,
@@ -390,9 +435,10 @@ async fn list_runs(State(s): State<Shared>, _a: Auth, Q(f): Q<RunFilter>) -> Api
     let items = db
         .prepare(&format!(
             "SELECT {RUN_COLS} FROM runs WHERE id < ?1 AND (?2 IS NULL OR procedure_id = ?2) AND (?3 IS NULL OR status = ?3)
+               AND (?5 IS NULL OR requested_by = ?5)
              ORDER BY id DESC LIMIT ?4"
         ))?
-        .query_map(params![page.before(), f.procedure_id, f.status, limit + 1], |r| {
+        .query_map(params![page.before(), f.procedure_id, f.status, limit + 1, own_only(&db, &a)?], |r| {
             let mut v = run_row(r)?;
             v.as_object_mut().map(|o| o.remove("steps"));
             Ok((r.get::<_, i64>(0)?, v))
@@ -401,13 +447,16 @@ async fn list_runs(State(s): State<Shared>, _a: Auth, Q(f): Q<RunFilter>) -> Api
     Ok(paged(items, limit))
 }
 
-async fn get_run(State(s): State<Shared>, _a: Auth, Path(id): Path<i64>) -> ApiResult<Json<J>> {
-    Ok(Json(run_json(&s.db(), id)?))
+async fn get_run(State(s): State<Shared>, a: Auth, Path(id): Path<i64>) -> ApiResult<Json<J>> {
+    let db = s.db();
+    run_visible(&db, &a, id)?;
+    Ok(Json(run_json(&db, id)?))
 }
 
 async fn cancel_run(State(s): State<Shared>, a: Auth, Path(id): Path<i64>) -> ApiResult<Json<J>> {
     a.require(Role::Operator)?;
     let db = s.db();
+    run_visible(&db, &a, id)?;
     if !runs::cancel(&db, id, &a.username)? {
         let v = run_json(&db, id)?;
         return Err(ApiError::conflict(format!(
@@ -472,7 +521,7 @@ struct ApprovalFilter {
 
 async fn list_approvals(
     State(s): State<Shared>,
-    _a: Auth,
+    a: Auth,
     Q(f): Q<ApprovalFilter>,
 ) -> ApiResult<Json<J>> {
     let page = Page {
@@ -483,9 +532,13 @@ async fn list_approvals(
     let db = s.db();
     let items = db
         .prepare(&format!(
-            "SELECT {APPROVAL_COLS} FROM approvals WHERE id < ?1 AND (?2 IS NULL OR status = ?2) ORDER BY id DESC LIMIT ?3"
+            "SELECT {APPROVAL_COLS} FROM approvals WHERE id < ?1 AND (?2 IS NULL OR status = ?2)
+               AND (?4 IS NULL OR requested_by = ?4) ORDER BY id DESC LIMIT ?3"
         ))?
-        .query_map(params![page.before(), f.status, limit + 1], |r| Ok((r.get::<_, i64>(0)?, approval_row(r)?)))?
+        .query_map(
+            params![page.before(), f.status, limit + 1, own_only(&db, &a)?],
+            |r| Ok((r.get::<_, i64>(0)?, approval_row(r)?)),
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(paged(items, limit))
 }
@@ -507,6 +560,11 @@ fn decidable(db: &Connection, id: i64, a: &Auth, approving: bool) -> ApiResult<J
     let required =
         Role::parse(ap["required_role"].as_str().unwrap_or("admin")).unwrap_or(Role::Admin);
     let own = ap["requested_by"] == a.username.as_str();
+    if !own && a.scope(db)?.is_some() {
+        return Err(ApiError::forbidden(
+            "users limited to server groups can only withdraw their own requests",
+        ));
+    }
     if approving && own {
         return Err(ApiError::forbidden(
             "you requested this; another person must approve it",
@@ -673,6 +731,10 @@ struct AutomationReq {
     alert_rule_id: Option<i64>,
     allowed_classes: Option<Vec<String>>,
     max_runs_per_hour: Option<i64>,
+    /// A schedule at this UTC time every day ("HH:MM"), instead of interval_minutes (3.0).
+    daily_at: Option<String>,
+    /// After a failed run, no new run for this long (0–1440 minutes; 3.0).
+    cooldown_minutes: Option<i64>,
     enabled: Option<bool>,
     /// Enabling needs the automation's name, typed: from then on it runs without anyone clicking.
     confirm: Option<String>,
@@ -680,7 +742,7 @@ struct AutomationReq {
 
 const AUTO_COLS: &str = "a.id, a.name, a.procedure_id, p.name, a.version, p.version, a.trigger, a.interval_minutes,
     a.alert_rule_id, a.allowed_classes, a.max_runs_per_hour, a.enabled, a.next_run_at, a.last_run_at, a.last_result,
-    a.created_by, a.created_at, a.updated_at";
+    a.created_by, a.created_at, a.updated_at, a.daily_at, a.cooldown_minutes, a.cooldown_until";
 
 fn automation_row(r: &rusqlite::Row) -> rusqlite::Result<J> {
     Ok(json!({
@@ -693,6 +755,8 @@ fn automation_row(r: &rusqlite::Row) -> rusqlite::Result<J> {
         "next_run_at": iso_opt(r.get(12)?), "last_run_at": iso_opt(r.get(13)?),
         "last_result": r.get::<_, Option<String>>(14)?, "created_by": r.get::<_, String>(15)?,
         "created_at": iso(r.get(16)?), "updated_at": iso(r.get(17)?),
+        "daily_at": r.get::<_, Option<String>>(18)?, "cooldown_minutes": r.get::<_, i64>(19)?,
+        "cooldown_until": iso_opt(r.get(20)?),
     }))
 }
 
@@ -772,17 +836,15 @@ async fn create_automation(
     check_version(&db, procedure, version)?;
     let trigger = r.trigger.as_deref().unwrap_or("");
     let (interval, rule) = match trigger {
-        "schedule" => {
-            let m = r
-                .interval_minutes
-                .ok_or_else(|| ApiError::unprocessable("interval_minutes is required"))?;
-            if !(5..=10_080).contains(&m) {
+        "schedule" => match (r.interval_minutes, &r.daily_at) {
+            (Some(m), None) if (5..=10_080).contains(&m) => (Some(m), None),
+            (None, Some(d)) if runs::next_daily(0, d).is_some() => (None, None),
+            _ => {
                 return Err(ApiError::unprocessable(
-                    "interval_minutes is 5–10080 (a week)",
+                    "a schedule has interval_minutes (5–10080) or daily_at (\"HH:MM\", UTC), not both",
                 ));
             }
-            (Some(m), None)
-        }
+        },
         "alert" => {
             let rule = r
                 .alert_rule_id
@@ -808,6 +870,11 @@ async fn create_automation(
     if !(1..=60).contains(&max) {
         return Err(ApiError::unprocessable("max_runs_per_hour is 1–60"));
     }
+    let cooldown = r.cooldown_minutes.unwrap_or(0);
+    if !(0..=1440).contains(&cooldown) {
+        return Err(ApiError::unprocessable("cooldown_minutes is 0–1440"));
+    }
+    let daily = r.daily_at.as_deref().filter(|_| trigger == "schedule");
     let enabled = r.enabled.unwrap_or(false);
     if enabled {
         confirmed(&r.confirm, &name)?;
@@ -815,9 +882,12 @@ async fn create_automation(
     let now = store::now();
     db.execute(
         "INSERT INTO automations (name, procedure_id, version, trigger, interval_minutes, alert_rule_id, allowed_classes,
-             max_runs_per_hour, enabled, next_run_at, created_by, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
-        params![name, procedure, version, trigger, interval, rule, allowed, max, enabled, interval.map(|m| now + m * 60), a.username, now],
+             max_runs_per_hour, enabled, next_run_at, created_by, created_at, updated_at, daily_at, cooldown_minutes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14)",
+        params![
+            name, procedure, version, trigger, interval, rule, allowed, max, enabled,
+            runs::next_schedule(now, interval, daily), a.username, now, daily, cooldown
+        ],
     )
     .map_err(|e| match e {
         rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => {
@@ -866,12 +936,25 @@ async fn update_automation(
     if let Some(v) = r.version {
         check_version(&db, procedure, v)?;
     }
+    let daily_now = cur["daily_at"].as_str().map(str::to_string);
     if let Some(m) = r.interval_minutes
-        && (cur["trigger"] != "schedule" || !(5..=10_080).contains(&m))
+        && (cur["trigger"] != "schedule" || daily_now.is_some() || !(5..=10_080).contains(&m))
     {
         return Err(ApiError::unprocessable(
-            "interval_minutes is 5–10080, for schedules only",
+            "interval_minutes is 5–10080, for interval schedules only",
         ));
+    }
+    if let Some(d) = &r.daily_at
+        && (daily_now.is_none() || runs::next_daily(0, d).is_none())
+    {
+        return Err(ApiError::unprocessable(
+            "daily_at is \"HH:MM\" (UTC), for daily schedules only",
+        ));
+    }
+    if let Some(c) = r.cooldown_minutes
+        && !(0..=1440).contains(&c)
+    {
+        return Err(ApiError::unprocessable("cooldown_minutes is 0–1440"));
     }
     if let Some(m) = r.max_runs_per_hour
         && !(1..=60).contains(&m)
@@ -883,13 +966,22 @@ async fn update_automation(
     }
     let allowed = r.allowed_classes.as_deref().map(classes).transpose()?;
     let now = store::now();
+    let next = if cur["trigger"] == "schedule" {
+        runs::next_schedule(
+            now,
+            r.interval_minutes.or(cur["interval_minutes"].as_i64()),
+            r.daily_at.as_deref().or(daily_now.as_deref()),
+        )
+    } else {
+        None
+    };
     db.execute(
         "UPDATE automations SET version = coalesce(?1, version), interval_minutes = coalesce(?2, interval_minutes),
              allowed_classes = coalesce(?3, allowed_classes), max_runs_per_hour = coalesce(?4, max_runs_per_hour),
-             enabled = coalesce(?5, enabled), updated_at = ?6,
-             next_run_at = CASE WHEN trigger = 'schedule' THEN ?6 + 60 * coalesce(?2, interval_minutes) ELSE NULL END
-         WHERE id = ?7",
-        params![r.version, r.interval_minutes, allowed, r.max_runs_per_hour, r.enabled, now, id],
+             enabled = coalesce(?5, enabled), updated_at = ?6, next_run_at = ?7,
+             daily_at = coalesce(?8, daily_at), cooldown_minutes = coalesce(?9, cooldown_minutes)
+         WHERE id = ?10",
+        params![r.version, r.interval_minutes, allowed, r.max_runs_per_hour, r.enabled, now, next, r.daily_at, r.cooldown_minutes, id],
     )?;
     let v = load_automation(&db, id)?;
     audit(

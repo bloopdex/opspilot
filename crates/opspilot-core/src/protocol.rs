@@ -111,6 +111,21 @@ pub struct Heartbeat {
 pub struct HeartbeatResponse {
     pub heartbeat_secs: u64,
     pub server_time: i64,
+    /// An administrator asked this agent to replace its key (3.0). Older agents ignore the field.
+    #[serde(default)]
+    pub rotate_key: bool,
+}
+
+/// `POST /agent/v1/rotate`, signed with the current key: the agent's new Ed25519 public key (base64). Repeating it
+/// signed with the new key confirms a rotation the agent did not see complete.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RotateRequest {
+    pub public_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RotateResponse {
+    pub rotated_at: i64,
 }
 
 /// A unit of work for one agent. Field order is the signed canonical order; params keys are sorted.

@@ -26,6 +26,7 @@ pub fn routes() -> Router<Shared> {
         )
         .route("/servers/{id}/enrollment", post(create_enrollment))
         .route("/servers/{id}/revoke", post(revoke_agent))
+        .route("/servers/{id}/rotate-key", post(rotate_key))
         .route("/servers/{id}/metrics", get(metrics))
 }
 
@@ -202,7 +203,8 @@ async fn delete_group(
 
 const SERVER_COLS: &str = "s.id, s.name, s.description, s.group_id, g.name, s.labels, s.created_at, s.agent_id IS NOT NULL,
     s.revoked_at, s.last_seen, s.hostname, s.os, s.kernel, s.arch, s.agent_version, s.protocol, s.enrolled_at,
-    s.capabilities, s.services, s.last_metrics, s.agent_id";
+    s.capabilities, s.services, s.last_metrics, s.agent_id, s.rotate_requested_at, s.key_rotated_at,
+    (SELECT value FROM meta WHERE key = 'policy.min_agent_version')";
 
 fn parse_json(t: Option<String>) -> J {
     t.and_then(|t| serde_json::from_str(&t).ok())
@@ -228,8 +230,11 @@ fn server_json(r: &rusqlite::Row, detail: bool) -> rusqlite::Result<J> {
             "last_seen": iso_opt(last_seen), "seconds_since_seen": last_seen.map(|t| now - t),
             "hostname": r.get::<_, Option<String>>(10)?, "os": r.get::<_, Option<String>>(11)?,
             "kernel": r.get::<_, Option<String>>(12)?, "arch": r.get::<_, Option<String>>(13)?,
-            "version": r.get::<_, Option<String>>(14)?, "protocol": r.get::<_, Option<i64>>(15)?,
+            "version": r.get::<_, Option<String>>(14)?,
+            "outdated": enrolled && crate::controls::outdated(r.get::<_, Option<String>>(14)?.as_deref(), r.get::<_, Option<String>>(23)?.as_deref()),
+            "protocol": r.get::<_, Option<i64>>(15)?,
             "enrolled_at": iso_opt(r.get(16)?), "revoked_at": iso_opt(revoked),
+            "key_rotation_requested_at": iso_opt(r.get(21)?), "key_rotated_at": iso_opt(r.get(22)?),
         },
         "metrics": parse_json(r.get(19)?),
         "failed_services": failed_services,
@@ -249,17 +254,21 @@ struct ServerFilter {
 
 async fn list_servers(
     State(s): State<Shared>,
-    _a: Auth,
+    a: Auth,
     Q(f): Q<ServerFilter>,
 ) -> ApiResult<Json<J>> {
     let db = s.db();
     let mut st = db.prepare(&format!(
         "SELECT {SERVER_COLS} FROM servers s LEFT JOIN groups g ON g.id = s.group_id
          WHERE (?1 IS NULL OR s.group_id = ?1) AND (?2 IS NULL OR s.name LIKE '%' || ?2 || '%' OR s.hostname LIKE '%' || ?2 || '%')
-         ORDER BY s.name"
+           AND {}
+         ORDER BY s.name",
+        super::server_in_scope("s.id", 3)
     ))?;
     let items = st
-        .query_map(params![f.group_id, f.q], |r| server_json(r, false))?
+        .query_map(params![f.group_id, f.q, a.scope(&db)?], |r| {
+            server_json(r, false)
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(Json(json!({ "items": items })))
 }
@@ -274,8 +283,10 @@ pub fn load_server(db: &rusqlite::Connection, id: i64) -> ApiResult<J> {
     .ok_or_else(|| ApiError::not_found("server"))
 }
 
-async fn get_server(State(s): State<Shared>, _a: Auth, Path(id): Path<i64>) -> ApiResult<Json<J>> {
-    Ok(Json(load_server(&s.db(), id)?))
+async fn get_server(State(s): State<Shared>, a: Auth, Path(id): Path<i64>) -> ApiResult<Json<J>> {
+    let db = s.db();
+    a.see_server(&db, id)?;
+    Ok(Json(load_server(&db, id)?))
 }
 
 #[derive(Deserialize)]
@@ -497,6 +508,33 @@ async fn create_enrollment(
     ))
 }
 
+/// Asks the server's agent to replace its key at its next heartbeat (3.0). The old key stays valid until the agent
+/// sends its new public key, signed with the old one.
+async fn rotate_key(State(s): State<Shared>, a: Auth, Path(id): Path<i64>) -> ApiResult<Json<J>> {
+    a.require(Role::Admin)?;
+    let db = s.db();
+    let name = server_name(&db, id)?;
+    let n = db.execute(
+        "UPDATE servers SET rotate_requested_at = ?1 WHERE id = ?2 AND agent_id IS NOT NULL AND revoked_at IS NULL",
+        params![store::now(), id],
+    )?;
+    if n == 0 {
+        return Err(ApiError::conflict("this server has no active agent"));
+    }
+    audit(
+        &db,
+        Audit {
+            actor: Some(&a.username),
+            action: "agent_key_rotation_requested",
+            target: Some(format!("server {name}")),
+            outcome: "pending",
+            ip: Some(&a.ip),
+            detail: None,
+        },
+    );
+    Ok(Json(load_server(&db, id)?))
+}
+
 async fn revoke_agent(
     State(s): State<Shared>,
     a: Auth,
@@ -560,7 +598,7 @@ pub fn range_plan(r: &str) -> Option<(i64, i64, bool)> {
 
 async fn metrics(
     State(s): State<Shared>,
-    _a: Auth,
+    a: Auth,
     Path(id): Path<i64>,
     Q(q): Q<RangeQ>,
 ) -> ApiResult<Json<J>> {
@@ -569,6 +607,7 @@ async fn metrics(
         .ok_or_else(|| ApiError::bad_request("range is one of 1h, 6h, 24h, 7d, 30d"))?;
     let db = s.db();
     server_name(&db, id)?;
+    a.see_server(&db, id)?;
     let now = store::now();
     let (table, cpu_max) = if rolled {
         ("metrics_5m", "max(cpu_max)")

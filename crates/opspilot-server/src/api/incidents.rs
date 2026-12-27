@@ -34,7 +34,7 @@ pub fn routes() -> Router<Shared> {
         )
 }
 
-fn unique<'a>(what: &'static str, name: &'a str) -> impl Fn(rusqlite::Error) -> ApiError + 'a {
+pub fn unique<'a>(what: &'static str, name: &'a str) -> impl Fn(rusqlite::Error) -> ApiError + 'a {
     move |e| match e {
         rusqlite::Error::SqliteFailure(f, _)
             if f.code == rusqlite::ErrorCode::ConstraintViolation =>
@@ -45,7 +45,7 @@ fn unique<'a>(what: &'static str, name: &'a str) -> impl Fn(rusqlite::Error) -> 
     }
 }
 
-fn record(db: &Connection, a: &Auth, action: &str, target: String, detail: Option<String>) {
+pub fn record(db: &Connection, a: &Auth, action: &str, target: String, detail: Option<String>) {
     audit(
         db,
         Audit {
@@ -80,6 +80,21 @@ struct RuleReq {
     open_incident: bool,
     #[serde(default = "yes")]
     enabled: bool,
+    /// Notification channels for this rule's alerts (3.0).
+    #[serde(default)]
+    channels: Vec<i64>,
+}
+
+/// Replaces a rule's channel routing (checked by `check_rule`).
+fn set_channels(db: &Connection, rule: i64, channels: &[i64]) -> ApiResult<()> {
+    db.execute("DELETE FROM rule_channels WHERE rule_id = ?1", [rule])?;
+    for c in channels {
+        db.execute(
+            "INSERT OR IGNORE INTO rule_channels (rule_id, channel_id) VALUES (?1, ?2)",
+            params![rule, c],
+        )?;
+    }
+    Ok(())
 }
 
 fn yes() -> bool {
@@ -88,6 +103,18 @@ fn yes() -> bool {
 
 fn check_rule(db: &Connection, r: &RuleReq) -> ApiResult<()> {
     validate_name("alert rule", &r.name)?;
+    if r.channels.len() > 20 {
+        return Err(ApiError::unprocessable("at most 20 channels per rule"));
+    }
+    for c in &r.channels {
+        if !db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM channels WHERE id = ?1)",
+            [c],
+            |x| x.get::<_, bool>(0),
+        )? {
+            return Err(ApiError::unprocessable(format!("no channel #{c}")));
+        }
+    }
     if !SEVERITIES.contains(&r.severity.as_str()) {
         return Err(ApiError::unprocessable(
             "severity is minor, major or critical",
@@ -145,7 +172,8 @@ fn check_rule(db: &Connection, r: &RuleReq) -> ApiResult<()> {
 
 const RULE_COLS: &str = "r.id, r.name, r.kind, r.server_id, s.name, r.metric, r.op, r.threshold, r.for_secs, r.check_id,
     c.name, r.severity, r.open_incident, r.enabled, r.created_by, r.created_at,
-    (SELECT count(*) FROM alerts WHERE rule_id = r.id AND status = 'firing')";
+    (SELECT count(*) FROM alerts WHERE rule_id = r.id AND status = 'firing'),
+    (SELECT json_group_array(channel_id) FROM rule_channels WHERE rule_id = r.id)";
 
 fn rule_row(r: &rusqlite::Row) -> rusqlite::Result<J> {
     Ok(json!({
@@ -156,6 +184,7 @@ fn rule_row(r: &rusqlite::Row) -> rusqlite::Result<J> {
         "check": r.get::<_, Option<i64>>(9)?.map(|id| json!({"id": id, "name": r.get::<_, Option<String>>(10).ok().flatten()})),
         "severity": r.get::<_, String>(11)?, "open_incident": r.get::<_, bool>(12)?, "enabled": r.get::<_, bool>(13)?,
         "created_by": r.get::<_, String>(14)?, "created_at": iso(r.get(15)?), "firing": r.get::<_, i64>(16)?,
+        "channels": serde_json::from_str::<J>(&r.get::<_, String>(17)?).unwrap_or(J::Null),
     }))
 }
 
@@ -227,7 +256,9 @@ async fn create_rule(
         ],
     )
     .map_err(unique("alert rule", &r.name))?;
-    let v = load_rule(&db, db.last_insert_rowid())?;
+    let id = db.last_insert_rowid();
+    set_channels(&db, id, &r.channels)?;
+    let v = load_rule(&db, id)?;
     record(
         &db,
         &a,
@@ -245,11 +276,43 @@ async fn update_rule(
     Body(r): Body<RuleReq>,
 ) -> ApiResult<Json<J>> {
     a.require(Role::Operator)?;
-    let db = s.db();
+    let mut db = s.db();
     load_rule(&db, id)?;
     guard_automated(&db, &a, id)?;
     check_rule(&db, &r)?;
-    db.execute(
+    let tx = db.transaction()?;
+    // A changed rule starts over: its firing alerts end now (told to the channels that announced them, before the
+    // routing changes) and fire again if the new condition holds.
+    let ending: Vec<J> = tx
+        .prepare(
+            "SELECT id, rule_name, subject, severity, message || ' (rule changed)', value, incident_id FROM alerts
+             WHERE rule_id = ?1 AND status = 'firing'",
+        )?
+        .query_map([id], |x| {
+            Ok(json!({
+                "event": "resolved", "alert": x.get::<_, i64>(0)?, "rule": x.get::<_, String>(1)?,
+                "subject": x.get::<_, String>(2)?, "severity": x.get::<_, String>(3)?,
+                "message": x.get::<_, String>(4)?, "value": x.get::<_, Option<f64>>(5)?,
+                "incident": x.get::<_, Option<i64>>(6)?, "at": iso(store::now()),
+                "link": s.settings.public_url.as_deref().map(|l| format!("{}/alerts", l.trim_end_matches('/'))),
+            }))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for p in &ending {
+        crate::notify::queue_alert(
+            &tx,
+            id,
+            p["alert"].as_i64().unwrap_or_default(),
+            "resolved",
+            p,
+        )?;
+    }
+    tx.execute(
+        "UPDATE alerts SET status = 'resolved', resolved_at = ?1, message = message || ' (rule changed)'
+         WHERE rule_id = ?2 AND status = 'firing'",
+        params![store::now(), id],
+    )?;
+    tx.execute(
         "UPDATE alert_rules SET name = ?1, kind = ?2, server_id = ?3, metric = ?4, op = ?5, threshold = ?6, for_secs = ?7,
              check_id = ?8, severity = ?9, open_incident = ?10, enabled = ?11, updated_at = ?12 WHERE id = ?13",
         params![
@@ -258,12 +321,8 @@ async fn update_rule(
         ],
     )
     .map_err(unique("alert rule", &r.name))?;
-    // A changed rule starts over: its firing alerts end now and fire again if the new condition holds.
-    db.execute(
-        "UPDATE alerts SET status = 'resolved', resolved_at = ?1, message = message || ' (rule changed)'
-         WHERE rule_id = ?2 AND status = 'firing'",
-        params![store::now(), id],
-    )?;
+    set_channels(&tx, id, &r.channels)?;
+    tx.commit()?;
     let v = load_rule(&db, id)?;
     record(
         &db,
@@ -303,11 +362,7 @@ struct AlertFilter {
     cursor: Option<i64>,
 }
 
-async fn list_alerts(
-    State(s): State<Shared>,
-    _a: Auth,
-    Q(f): Q<AlertFilter>,
-) -> ApiResult<Json<J>> {
+async fn list_alerts(State(s): State<Shared>, a: Auth, Q(f): Q<AlertFilter>) -> ApiResult<Json<J>> {
     let page = Page {
         limit: f.limit,
         cursor: f.cursor,
@@ -315,11 +370,14 @@ async fn list_alerts(
     let limit = page.limit();
     let db = s.db();
     let items = db
-        .prepare(
+        .prepare(&format!(
             "SELECT id, rule_id, rule_name, subject, server_id, severity, status, message, value, started_at, resolved_at, incident_id
-             FROM alerts WHERE id < ?1 AND (?2 IS NULL OR status = ?2) AND (?3 IS NULL OR rule_id = ?3) ORDER BY id DESC LIMIT ?4",
-        )?
-        .query_map(params![page.before(), f.status, f.rule_id, limit + 1], |r| {
+             FROM alerts WHERE id < ?1 AND (?2 IS NULL OR status = ?2) AND (?3 IS NULL OR rule_id = ?3)
+               AND (server_id IS NULL OR {})
+             ORDER BY id DESC LIMIT ?4",
+            super::server_in_scope("server_id", 5)
+        ))?
+        .query_map(params![page.before(), f.status, f.rule_id, limit + 1, a.scope(&db)?], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 json!({

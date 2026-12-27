@@ -10,7 +10,7 @@ use clap::{Parser, Subcommand};
 use opspilot_core::policy::AgentPolicy;
 use opspilot_core::protocol::{
     EnrollRequest, Heartbeat, HeartbeatResponse, JobResult, MAX_SKEW_SECS, PollResponse,
-    ResultStatus, SignedJob,
+    ResultStatus, RotateRequest, RotateResponse, SignedJob,
 };
 use opspilot_core::sign;
 use std::path::{Path, PathBuf};
@@ -225,6 +225,71 @@ fn valid_job_id(id: &str) -> Result<(), String> {
     }
 }
 
+impl Agent {
+    /// Key rotation requested by an administrator: a new key is written aside, sent signed with the current key,
+    /// and used only once the control plane has stored it.
+    fn rotate_key(&self) {
+        let (new, pkcs8) = sign::Signer::generate();
+        if let Err(e) = self.dir.write_pending_key(&pkcs8) {
+            eprintln!("opspilot-agent: key rotation: cannot write the new key: {e}");
+            return;
+        }
+        let req = RotateRequest {
+            public_key: sign::b64(&new.public_key()),
+        };
+        match self
+            .client
+            .post::<_, RotateResponse>("/agent/v1/rotate", &req)
+        {
+            Ok(_) => match self.dir.promote_pending_key() {
+                Ok(()) => {
+                    self.client.set_key(new);
+                    eprintln!("opspilot-agent: key rotated");
+                }
+                Err(e) => eprintln!(
+                    "opspilot-agent: key rotation: the control plane has the new key, but it cannot replace agent.key ({e}); it is used after a restart"
+                ),
+            },
+            // Refused: the control plane still has the old key. Otherwise it may have stored the new one before the
+            // answer was lost, so the new key is kept and tried when the old one stops working.
+            Err(e) if e.is_refusal() => {
+                let _ = std::fs::remove_file(self.dir.root.join("agent.key.new"));
+                eprintln!("opspilot-agent: key rotation refused: {e}");
+            }
+            Err(e) => eprintln!("opspilot-agent: key rotation not confirmed ({e}); it is retried"),
+        }
+    }
+
+    /// At start, and when the current key is refused: a new key left from an interrupted rotation is used if the
+    /// control plane has it, dropped if the control plane refuses it, and kept for later if there is no answer.
+    fn finish_rotation(&self) {
+        let Some((new, path)) = self.dir.pending_key() else {
+            return;
+        };
+        let public_key = sign::b64(&new.public_key());
+        let old = self.client.set_key(new);
+        match self
+            .client
+            .post::<_, RotateResponse>("/agent/v1/rotate", &RotateRequest { public_key })
+        {
+            Ok(_) => {
+                if let Err(e) = self.dir.promote_pending_key() {
+                    eprintln!(
+                        "opspilot-agent: cannot replace agent.key with the confirmed new key: {e}"
+                    );
+                }
+                eprintln!("opspilot-agent: an interrupted key rotation was completed");
+            }
+            Err(e) => {
+                self.client.set_key(old);
+                if e.is_refusal() {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+    }
+}
+
 struct Agent {
     client: client::Client,
     dir: state::StateDir,
@@ -418,6 +483,7 @@ fn run(policy_path: &Path, state_dir: &Path) -> ExitCode {
     );
     agent.flush_spool();
 
+    agent.finish_rotation();
     let hb = agent.clone();
     std::thread::spawn(move || {
         let mut sampler = collect::Sampler::new();
@@ -435,8 +501,19 @@ fn run(policy_path: &Path, state_dir: &Path) -> ExitCode {
                 .client
                 .post::<_, HeartbeatResponse>("/agent/v1/heartbeat", &beat)
             {
-                Ok(r) => every = r.heartbeat_secs.clamp(5, 300),
+                Ok(r) => {
+                    every = r.heartbeat_secs.clamp(5, 300);
+                    if r.rotate_key {
+                        hb.rotate_key();
+                    }
+                }
                 Err(e) if e.is_fatal() => hb.fatal(&e),
+                Err(e) if e.code == "bad_signature" && hb.dir.pending_key().is_some() => {
+                    eprintln!(
+                        "opspilot-agent: the current key was refused; trying the key of an unconfirmed rotation"
+                    );
+                    hb.finish_rotation();
+                }
                 Err(e) => eprintln!("opspilot-agent: heartbeat failed: {e}"),
             }
             std::thread::sleep(Duration::from_secs(every));

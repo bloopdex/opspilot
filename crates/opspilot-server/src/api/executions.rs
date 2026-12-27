@@ -426,8 +426,9 @@ struct ImpactQ {
 }
 
 /// What an action on a server may affect, before it is requested (the dashboard shows it before confirmation).
-async fn impact(State(s): State<Shared>, _a: Auth, Q(q): Q<ImpactQ>) -> ApiResult<Json<J>> {
+async fn impact(State(s): State<Shared>, a: Auth, Q(q): Q<ImpactQ>) -> ApiResult<Json<J>> {
     let db = s.db();
+    a.see_server(&db, q.server_id)?;
     let unit = q
         .unit
         .as_deref()
@@ -450,6 +451,7 @@ async fn request(
     if !s.allow("execute", &a.username, 60, 60) {
         return Err(ApiError::rate_limited());
     }
+    a.see_server(&s.db(), r.server_id)?;
     let out = enqueue(
         &s,
         NewExecution {
@@ -542,7 +544,21 @@ struct Filter {
     cursor: Option<i64>,
 }
 
-async fn list(State(s): State<Shared>, _a: Auth, Q(f): Q<Filter>) -> ApiResult<Json<J>> {
+/// An execution on a server outside the user's scope is "not found".
+fn visible(db: &rusqlite::Connection, a: &Auth, id: i64) -> ApiResult<()> {
+    let server: i64 = db
+        .query_row(
+            "SELECT server_id FROM executions WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| ApiError::not_found("execution"))?;
+    a.see_server(db, server)
+        .map_err(|_| ApiError::not_found("execution"))
+}
+
+async fn list(State(s): State<Shared>, a: Auth, Q(f): Q<Filter>) -> ApiResult<Json<J>> {
     let page = Page {
         limit: f.limit,
         cursor: f.cursor,
@@ -551,9 +567,11 @@ async fn list(State(s): State<Shared>, _a: Auth, Q(f): Q<Filter>) -> ApiResult<J
     let limit = page.limit();
     let mut st = db.prepare(&format!(
         "SELECT {COLS} FROM executions WHERE id < ?1 AND (?2 IS NULL OR server_id = ?2) AND (?3 IS NULL OR status = ?3)
-             AND (?4 IS NULL OR action = ?4) AND (?5 IS NULL OR requested_by = ?5)
-         ORDER BY id DESC LIMIT ?6"
+             AND (?4 IS NULL OR action = ?4) AND (?5 IS NULL OR requested_by = ?5) AND {}
+         ORDER BY id DESC LIMIT ?6",
+        super::server_in_scope("server_id", 7)
     ))?;
+    let scope = a.scope(&db)?;
     let items = st
         .query_map(
             params![
@@ -562,7 +580,8 @@ async fn list(State(s): State<Shared>, _a: Auth, Q(f): Q<Filter>) -> ApiResult<J
                 f.status,
                 f.action,
                 f.requested_by,
-                limit + 1
+                limit + 1,
+                scope
             ],
             |r| Ok((r.get::<_, i64>(0)?, row_json(r, false)?)),
         )?
@@ -570,13 +589,16 @@ async fn list(State(s): State<Shared>, _a: Auth, Q(f): Q<Filter>) -> ApiResult<J
     Ok(paged(items, limit))
 }
 
-async fn get_one(State(s): State<Shared>, _a: Auth, Path(id): Path<i64>) -> ApiResult<Json<J>> {
-    Ok(Json(load(&s.db(), id)?))
+async fn get_one(State(s): State<Shared>, a: Auth, Path(id): Path<i64>) -> ApiResult<Json<J>> {
+    let db = s.db();
+    visible(&db, &a, id)?;
+    Ok(Json(load(&db, id)?))
 }
 
 async fn cancel(State(s): State<Shared>, a: Auth, Path(id): Path<i64>) -> ApiResult<Json<J>> {
     a.require(Role::Operator)?;
     let db = s.db();
+    visible(&db, &a, id)?;
     let n = db.execute(
         "UPDATE executions SET status = 'cancelled', finished_at = ?1, cancelled_by = ?2, error = 'cancelled before the agent took it'
          WHERE id = ?3 AND status = 'queued'",

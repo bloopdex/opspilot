@@ -78,6 +78,60 @@ pub fn load_signer(data_dir: &Path) -> Result<Signer, String> {
     }
 }
 
+/// Seals small secrets at rest (notification URLs carry their credentials): ChaCha20-Poly1305 with
+/// `<data>/secrets.key`, a random nonce per value. A copy of the database alone does not reveal them.
+pub struct Sealer(ring::aead::LessSafeKey);
+
+impl Sealer {
+    pub fn from_bytes(key: &[u8]) -> Option<Sealer> {
+        let k = ring::aead::UnboundKey::new(&ring::aead::CHACHA20_POLY1305, key).ok()?;
+        Some(Sealer(ring::aead::LessSafeKey::new(k)))
+    }
+
+    pub fn seal(&self, plain: &str) -> Vec<u8> {
+        let nonce = random_bytes::<12>();
+        let mut buf = plain.as_bytes().to_vec();
+        self.0
+            .seal_in_place_append_tag(
+                ring::aead::Nonce::assume_unique_for_key(nonce),
+                ring::aead::Aad::empty(),
+                &mut buf,
+            )
+            .expect("sealing a short value cannot fail");
+        [nonce.as_slice(), &buf].concat()
+    }
+
+    /// None when the value was not sealed with this key or was changed.
+    pub fn open(&self, sealed: &[u8]) -> Option<String> {
+        let (nonce, body) = sealed.split_at_checked(12)?;
+        let mut buf = body.to_vec();
+        let plain = self
+            .0
+            .open_in_place(
+                ring::aead::Nonce::try_assume_unique_for_key(nonce).ok()?,
+                ring::aead::Aad::empty(),
+                &mut buf,
+            )
+            .ok()?;
+        String::from_utf8(plain.to_vec()).ok()
+    }
+}
+
+pub fn load_sealer(data_dir: &Path) -> Result<Sealer, String> {
+    let path = data_dir.join("secrets.key");
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let k = random_bytes::<32>();
+            write_private(&path, &k)
+                .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+            k.to_vec()
+        }
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    Sealer::from_bytes(&bytes).ok_or_else(|| format!("{}: not a 32-byte key", path.display()))
+}
+
 /// Creates a file readable only by its owner (on Unix; on Windows it inherits the directory's ACL).
 pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -105,6 +159,27 @@ mod tests {
         assert!(password_policy("admin", "short").is_err());
         assert!(password_policy("administrator", "Administrator").is_err());
         assert!(password_policy("admin", "a long enough one").is_ok());
+    }
+
+    #[test]
+    fn sealed_secrets_open_only_with_their_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = load_sealer(dir.path()).unwrap();
+        let sealed = a.seal("https://hooks.example/T0/secret");
+        assert!(!sealed.windows(6).any(|w| w == b"secret"));
+        assert_eq!(
+            load_sealer(dir.path()).unwrap().open(&sealed).as_deref(),
+            Some("https://hooks.example/T0/secret")
+        );
+        let mut changed = sealed.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        assert!(a.open(&changed).is_none());
+        assert!(
+            Sealer::from_bytes(&[7; 32])
+                .unwrap()
+                .open(&sealed)
+                .is_none()
+        );
     }
 
     #[test]

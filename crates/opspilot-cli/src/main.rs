@@ -85,8 +85,39 @@ enum Cmd {
         #[arg(long)]
         all: bool,
     },
+    /// Maintenance windows: alerts are held back and (by default) automations do not run.
+    #[command(subcommand)]
+    Maintenance(MaintenanceCmd),
+    /// Availability, executions, runs and incident response times over the last days.
+    Report {
+        /// 1–30 days.
+        #[arg(long, default_value_t = 7)]
+        days: u32,
+    },
     /// Show the stored configuration.
     Config,
+}
+
+#[derive(Subcommand)]
+enum MaintenanceCmd {
+    /// Current, scheduled and recently ended windows.
+    List,
+    /// Start a window now (operator): on one server, or on everything when --server is left out.
+    Start {
+        name: String,
+        /// Server name or id.
+        #[arg(long)]
+        server: Option<String>,
+        #[arg(long, default_value_t = 60)]
+        minutes: u32,
+        /// Let automations run during the window (they are blocked by default).
+        #[arg(long)]
+        allow_automation: bool,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// End a window now (operator).
+    End { id: i64 },
 }
 
 #[derive(Subcommand)]
@@ -209,6 +240,8 @@ enum ServersCmd {
         #[arg(long)]
         confirm: String,
     },
+    /// Ask the server's agent to replace its key at its next heartbeat (admin).
+    RotateKey { server: String },
 }
 
 #[derive(Args)]
@@ -887,6 +920,20 @@ fn run(cli: Cli) -> R<()> {
                         println!("agent of {} revoked", s(&v["name"]))
                     }
                 }
+                ServersCmd::RotateKey { server } => {
+                    let v = api.post(
+                        &format!("/servers/{}/rotate-key", api.server_id(&server)?),
+                        json!({}),
+                    )?;
+                    if g.json {
+                        out(&v)
+                    } else {
+                        println!(
+                            "the agent of {} replaces its key at its next heartbeat",
+                            s(&v["name"])
+                        )
+                    }
+                }
             }
         }
         Cmd::Actions => {
@@ -1413,6 +1460,140 @@ fn run(cli: Cli) -> R<()> {
                     s(&e["message"])
                 );
             }
+        }
+        Cmd::Maintenance(m) => {
+            let api = Api::new(g)?;
+            match m {
+                MaintenanceCmd::List => {
+                    let v = api.get("/maintenance")?;
+                    if g.json {
+                        out(&v);
+                        return Ok(());
+                    }
+                    let rows = items(&v)
+                        .map(|x| {
+                            let covers = if x["server"].is_object() {
+                                s(&x["server"]["name"])
+                            } else if x["group"].is_object() {
+                                format!("group {}", s(&x["group"]["name"]))
+                            } else {
+                                "everything".into()
+                            };
+                            vec![
+                                s(&x["id"]),
+                                s(&x["name"]),
+                                covers,
+                                s(&x["state"]),
+                                s(&x["starts_at"]),
+                                s(&x["ends_at"]),
+                                if x["block_automation"] == true {
+                                    "blocked"
+                                } else {
+                                    "allowed"
+                                }
+                                .into(),
+                            ]
+                        })
+                        .collect();
+                    table(
+                        &[
+                            "id",
+                            "name",
+                            "covers",
+                            "state",
+                            "starts",
+                            "ends",
+                            "automation",
+                        ],
+                        rows,
+                    );
+                }
+                MaintenanceCmd::Start {
+                    name,
+                    server,
+                    minutes,
+                    allow_automation,
+                    reason,
+                } => {
+                    let server_id = server.map(|x| api.server_id(&x)).transpose()?;
+                    let v = api.post(
+                        "/maintenance",
+                        json!({"name": name, "server_id": server_id, "duration_minutes": minutes,
+                               "block_automation": !allow_automation, "reason": reason.unwrap_or_default()}),
+                    )?;
+                    if g.json {
+                        out(&v)
+                    } else {
+                        println!(
+                            "maintenance window #{} started for {minutes} min",
+                            s(&v["id"])
+                        )
+                    }
+                }
+                MaintenanceCmd::End { id } => {
+                    api.call("DELETE", &format!("/maintenance/{id}"), None)?;
+                    if !g.json {
+                        println!("maintenance window #{id} ended")
+                    }
+                }
+            }
+        }
+        Cmd::Report { days } => {
+            let v = Api::new(g)?.get(&format!("/reports?days={days}"))?;
+            if g.json {
+                out(&v);
+                return Ok(());
+            }
+            println!(
+                "{} to {}
+",
+                s(&v["from"]),
+                s(&v["to"])
+            );
+            let rows = v["availability"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| {
+                    let pct = a["percent"]
+                        .as_f64()
+                        .map_or("no data".into(), |p| format!("{p} %"));
+                    vec![s(&a["check"]["name"]), pct, s(&a["samples"])]
+                })
+                .collect();
+            table(&["check", "availability", "samples"], rows);
+            let counts = |o: &Value| {
+                o.as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, n)| format!("{k} {n}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let e = &v["executions"];
+            println!(
+                "
+executions: {} ({})",
+                s(&e["total"]),
+                counts(&e["by_status"])
+            );
+            println!(
+                "runs: {} ({})",
+                s(&v["runs"]["total"]),
+                counts(&v["runs"]["by_status"])
+            );
+            let i = &v["incidents"];
+            let mins = |x: &Value| {
+                x.as_i64()
+                    .map_or("–".into(), |t| format!("{} min", (t + 30) / 60))
+            };
+            println!(
+                "incidents: {} opened, {} resolved; mean time to acknowledge {}, to resolve {}",
+                s(&i["opened"]),
+                s(&i["resolved"]),
+                mins(&i["mtta_secs"]),
+                mins(&i["mttr_secs"])
+            );
         }
         Cmd::Alerts { all } => {
             let api = Api::new(g)?;

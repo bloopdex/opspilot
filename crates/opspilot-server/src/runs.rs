@@ -34,8 +34,13 @@ pub enum When {
 pub struct Step {
     pub name: String,
     /// The server's name.
+    #[serde(default)]
     pub server: String,
+    #[serde(default)]
     pub action: String,
+    /// Instead of an action: wait until this check (by name) is up, for at most `timeout_secs` (default 300; 3.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_for_check: Option<String>,
     #[serde(default = "empty_object")]
     pub params: J,
     #[serde(default)]
@@ -71,14 +76,30 @@ pub fn validate_steps(db: &Connection, steps: &[Step]) -> ApiResult<()> {
         if s.name.trim().is_empty() || s.name.chars().count() > 80 {
             return Err(at("a step name is 1–80 characters".into()));
         }
-        actions::validate(&s.action, &s.params).map_err(at)?;
+        if let Some(check) = &s.wait_for_check {
+            if !s.server.is_empty() || !s.action.is_empty() {
+                return Err(at("a wait_for_check step has no server or action".into()));
+            }
+            if !db.query_row(
+                "SELECT EXISTS (SELECT 1 FROM checks WHERE name = ?1)",
+                [check],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Err(at(format!("no check named {check:?}")));
+            }
+        } else {
+            actions::validate(&s.action, &s.params).map_err(at)?;
+        }
         if s.retries > 5 || s.retry_delay_secs > 3600 {
             return Err(at("retries are 0–5 and retry_delay_secs 0–3600".into()));
         }
         if s.timeout_secs.is_some_and(|t| !(10..=3600).contains(&t)) {
             return Err(at("timeout_secs is 10–3600".into()));
         }
-        server_id(db, &s.server)?.ok_or_else(|| at(format!("no server named {:?}", s.server)))?;
+        if s.wait_for_check.is_none() {
+            server_id(db, &s.server)?
+                .ok_or_else(|| at(format!("no server named {:?}", s.server)))?;
+        }
     }
     Ok(())
 }
@@ -121,14 +142,22 @@ pub enum Started {
     Held { run: i64, approval: i64 },
 }
 
-/// The steps of a procedure version, checked against the servers' agents now.
-fn preflight(db: &Connection, steps: &[Step]) -> rusqlite::Result<Vec<Result<Planned, String>>> {
+/// The steps of a procedure version, checked against the servers' agents now. A wait step plans no execution.
+fn preflight(
+    db: &Connection,
+    steps: &[Step],
+) -> rusqlite::Result<Vec<Result<Option<Planned>, String>>> {
     steps
         .iter()
         .map(|s| {
+            if s.wait_for_check.is_some() {
+                return Ok(Ok(None));
+            }
             Ok(match server_id(db, &s.server)? {
                 None => Err(format!("no server named {:?}", s.server)),
-                Some(id) => executions::plan(db, id, &s.action, &s.params).map_err(|e| e.message),
+                Some(id) => executions::plan(db, id, &s.action, &s.params)
+                    .map(Some)
+                    .map_err(|e| e.message),
             })
         })
         .collect()
@@ -169,12 +198,12 @@ pub fn start(s: &Shared, st: Start) -> ApiResult<Started> {
     let checks = preflight(&db, &steps)?;
     let top = checks
         .iter()
-        .filter_map(|c| c.as_ref().ok().map(|p| p.class))
+        .filter_map(|c| c.as_ref().ok().and_then(|p| p.as_ref()).map(|p| p.class))
         .max()
         .unwrap_or(Class::Observe);
     let required = controls::required_role(&db, top)?;
     let mut approval = requires_approval;
-    for c in checks.iter().flatten() {
+    for c in checks.iter().flatten().flatten() {
         approval |= controls::approval_required(&db, c.class)?;
     }
     let stop = controls::emergency_stop(&db)?;
@@ -189,7 +218,16 @@ pub fn start(s: &Shared, st: Start) -> ApiResult<Started> {
                     "when": s.when, "would": when_text(s.when), "retries": s.retries,
                 });
                 match c {
-                    Ok(p) => {
+                    Ok(None) => {
+                        let check = s.wait_for_check.as_deref().unwrap_or("");
+                        v["summary"] = json!(format!(
+                            "wait up to {} s for check {check} to be up",
+                            s.timeout_secs.unwrap_or(300)
+                        ));
+                        v["class"] = json!("observe");
+                        v["ok"] = json!(true);
+                    }
+                    Ok(Some(p)) => {
                         v["summary"] = json!(p.summary);
                         v["class"] = json!(p.class.as_str());
                         v["impact"] = json!(p.impact);
@@ -284,6 +322,7 @@ pub fn start(s: &Shared, st: Start) -> ApiResult<Started> {
         } => {
             if let Some(c) = checks
                 .iter()
+                .flatten()
                 .flatten()
                 .find(|c| !allowed.contains(&c.class))
             {
@@ -520,7 +559,7 @@ pub fn advance(s: &Shared, id: i64) -> rusqlite::Result<()> {
                     Some(eid),
                 );
                 db.execute(
-                    "UPDATE runs SET step = step + 1, attempt = 0, execution_id = NULL, next_at = NULL WHERE id = ?1 AND status = 'running'",
+                    "UPDATE runs SET step = step + 1, attempt = 0, execution_id = NULL, next_at = NULL, step_started_at = NULL WHERE id = ?1 AND status = 'running'",
                     [id],
                 )?;
             } else if FINISHED.contains(&status.as_str()) {
@@ -559,6 +598,13 @@ pub fn advance(s: &Shared, id: i64) -> rusqlite::Result<()> {
             )? == 1
             {
                 event(&db, id, None, status, &format!("run {status}"), None);
+                if status == "failed" {
+                    db.execute(
+                        "UPDATE automations SET cooldown_until = ?1 + 60 * cooldown_minutes
+                         WHERE cooldown_minutes > 0 AND id = (SELECT automation_id FROM runs WHERE id = ?2)",
+                        params![now, id],
+                    )?;
+                }
                 if let Some(inc) = r.incident {
                     store::incident_event(&db, inc, None, "run", &format!("run #{id} ({}) {status}", r.name), Some(id));
                 }
@@ -595,10 +641,62 @@ pub fn advance(s: &Shared, id: i64) -> rusqlite::Result<()> {
                 None,
             );
             db.execute(
-                "UPDATE runs SET step = step + 1, attempt = 0 WHERE id = ?1 AND status = 'running'",
+                "UPDATE runs SET step = step + 1, attempt = 0, step_started_at = NULL WHERE id = ?1 AND status = 'running'",
                 [id],
             )?;
             continue;
+        }
+        if let Some(check) = &step.wait_for_check {
+            let status: Option<String> = db
+                .query_row("SELECT status FROM checks WHERE name = ?1", [check], |x| {
+                    x.get(0)
+                })
+                .optional()?;
+            let limit = step.timeout_secs.unwrap_or(300) as i64;
+            if status.as_deref() == Some("up") {
+                event(
+                    &db,
+                    id,
+                    Some(r.step),
+                    "succeeded",
+                    &format!("{}: check {check} is up", step.name),
+                    None,
+                );
+                db.execute(
+                    "UPDATE runs SET step = step + 1, attempt = 0, next_at = NULL, step_started_at = NULL WHERE id = ?1 AND status = 'running'",
+                    [id],
+                )?;
+                continue;
+            }
+            match r.step_started {
+                None => {
+                    db.execute(
+                        "UPDATE runs SET step_started_at = ?1 WHERE id = ?2",
+                        params![now, id],
+                    )?;
+                    event(
+                        &db,
+                        id,
+                        Some(r.step),
+                        "started",
+                        &format!(
+                            "{}: waiting up to {limit} s for check {check} to be up",
+                            step.name
+                        ),
+                        None,
+                    );
+                    return Ok(());
+                }
+                Some(t) if now >= t + limit => {
+                    let why = format!(
+                        "check {check} is {} after {limit} s",
+                        status.as_deref().unwrap_or("gone")
+                    );
+                    fail_step(&db, id, &r, &why, None, now)?;
+                    continue;
+                }
+                Some(_) => return Ok(()),
+            }
         }
         let server = server_id(&db, &step.server)?;
         drop(db);
@@ -706,7 +804,7 @@ fn fail_step(
             eid,
         );
         db.execute(
-            "UPDATE runs SET attempt = attempt + 1, execution_id = NULL, next_at = ?1 WHERE id = ?2 AND status = 'running'",
+            "UPDATE runs SET attempt = attempt + 1, execution_id = NULL, next_at = ?1, step_started_at = NULL WHERE id = ?2 AND status = 'running'",
             params![now + step.retry_delay_secs as i64, id],
         )?;
     } else {
@@ -719,7 +817,7 @@ fn fail_step(
             eid,
         );
         db.execute(
-            "UPDATE runs SET step = step + 1, attempt = 0, execution_id = NULL, next_at = NULL, any_failed = 1
+            "UPDATE runs SET step = step + 1, attempt = 0, execution_id = NULL, next_at = NULL, step_started_at = NULL, any_failed = 1
              WHERE id = ?1 AND status = 'running'",
             [id],
         )?;
@@ -760,6 +858,61 @@ pub fn cancel(db: &Connection, id: i64, by: &str) -> rusqlite::Result<bool> {
 
 /// Starts an automation's procedure, within its limits: never while its previous run is active, at most
 /// `max_runs_per_hour`. The outcome is recorded on the automation and in the audit log.
+/// The next time a daily "HH:MM" (UTC) schedule is due, strictly after `now`. None if `at` is not HH:MM.
+pub fn next_daily(now: i64, at: &str) -> Option<i64> {
+    let (h, m) = at.split_once(':')?;
+    if h.len() != 2 || m.len() != 2 {
+        return None;
+    }
+    let (h, m): (i64, i64) = (h.parse().ok()?, m.parse().ok()?);
+    if !(0..24).contains(&h) || !(0..60).contains(&m) {
+        return None;
+    }
+    let today = now - now.rem_euclid(86_400) + h * 3600 + m * 60;
+    Some(if today > now { today } else { today + 86_400 })
+}
+
+/// The next due time of a schedule: an interval, or a daily time.
+pub fn next_schedule(now: i64, interval: Option<i64>, daily: Option<&str>) -> Option<i64> {
+    match (interval, daily) {
+        (_, Some(d)) => next_daily(now, d),
+        (Some(m), None) => Some(now + m * 60),
+        (None, None) => None,
+    }
+}
+
+/// The maintenance window that keeps an automation from starting: one that blocks automation on a server its
+/// procedure version touches, or fleet-wide.
+fn blocking_window(
+    db: &Connection,
+    procedure: i64,
+    version: i64,
+    now: i64,
+) -> rusqlite::Result<Option<String>> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT steps FROM procedure_versions WHERE procedure_id = ?1 AND version = ?2",
+            params![procedure, version],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let steps: Vec<Step> = raw
+        .and_then(|r| serde_json::from_str(&r).ok())
+        .unwrap_or_default();
+    let mut servers: Vec<Option<i64>> = vec![None];
+    for s in &steps {
+        if let Some(id) = server_id(db, &s.server)? {
+            servers.push(Some(id));
+        }
+    }
+    for s in servers {
+        if let Some((_, name, true)) = crate::notify::maintenance(db, s, now)? {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
 pub fn run_automation(
     s: &Shared,
     id: i64,
@@ -772,7 +925,8 @@ pub fn run_automation(
         db.query_row(
             "SELECT name, procedure_id, version, allowed_classes, max_runs_per_hour, created_by,
                     (SELECT count(*) FROM runs WHERE automation_id = a.id AND created_at > ?2),
-                    (SELECT count(*) FROM runs WHERE automation_id = a.id AND status IN ('running', 'pending_approval'))
+                    (SELECT count(*) FROM runs WHERE automation_id = a.id AND status IN ('running', 'pending_approval')),
+                    cooldown_until
              FROM automations a WHERE id = ?1 AND enabled = 1",
             params![id, now - 3600],
             |r| {
@@ -785,20 +939,31 @@ pub fn run_automation(
                     r.get::<_, String>(5)?,
                     r.get::<_, i64>(6)?,
                     r.get::<_, i64>(7)?,
+                    r.get::<_, Option<i64>>(8)?,
                 ))
             },
         )
         .optional()?
     };
-    let Some((name, procedure, version, allowed, max, created_by, last_hour, active)) = row else {
+    let Some((name, procedure, version, allowed, max, created_by, last_hour, active, cooldown)) =
+        row
+    else {
         return Ok(());
     };
+    let window = blocking_window(&s.db(), procedure, version, now)?;
     let allowed: Vec<Class> = serde_json::from_str::<Vec<String>>(&allowed)
         .unwrap_or_default()
         .iter()
         .filter_map(|c| Class::parse(c))
         .collect();
-    let result = if active > 0 {
+    let result = if let Some(w) = window {
+        format!("skipped: maintenance window {w} blocks automation")
+    } else if let Some(until) = cooldown.filter(|u| *u > now) {
+        format!(
+            "skipped: cooling down after a failed run until {}",
+            store::iso(until)
+        )
+    } else if active > 0 {
         "skipped: its previous run is still active".to_string()
     } else if last_hour >= max {
         format!("skipped: the limit of {max} runs per hour is reached")
@@ -877,23 +1042,23 @@ pub fn tick(s: &Shared) -> rusqlite::Result<()> {
                 event(&db, run, None, "rejected", "the approval request expired; nothing ran", None);
             }
         }
-        let due: Vec<(i64, i64)> = db
+        let due: Vec<(i64, Option<i64>, Option<String>)> = db
             .prepare_cached(
-                "SELECT id, interval_minutes FROM automations
+                "SELECT id, interval_minutes, daily_at FROM automations
                  WHERE enabled = 1 AND trigger = 'schedule' AND next_run_at IS NOT NULL AND next_run_at <= ?1",
             )?
-            .query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        for (id, minutes) in &due {
+        for (id, minutes, daily) in &due {
             // Moved first: a failing start must not retry every tick.
             db.execute(
                 "UPDATE automations SET next_run_at = ?1 WHERE id = ?2",
-                params![now + minutes * 60, id],
+                params![next_schedule(now, *minutes, daily.as_deref()), id],
             )?;
         }
         due
     };
-    for (id, _) in due {
+    for (id, ..) in due {
         run_automation(s, id, "schedule", None)?;
     }
     let running: Vec<i64> = s

@@ -58,9 +58,39 @@ pub fn set_approval_required(db: &Connection, c: Class, on: bool) -> rusqlite::R
     )
 }
 
+pub const MIN_AGENT_KEY: &str = "policy.min_agent_version";
+
+/// `major.minor.patch` as numbers; anything else (a pre-release suffix included) is not a version we compare.
+pub fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
+    let mut p = v.split('.').map(|n| n.parse::<u64>().ok());
+    let r = (p.next()??, p.next()??, p.next()??);
+    p.next().is_none().then_some(r)
+}
+
+/// Whether an agent reporting `version` is older than the minimum. Unknown versions are flagged too: an agent that
+/// does not say what it is cannot be shown to meet the minimum.
+pub fn outdated(version: Option<&str>, min: Option<&str>) -> bool {
+    match min.and_then(parse_version) {
+        None => false,
+        Some(m) => version.and_then(parse_version).is_none_or(|v| v < m),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_versions_compare_numerically() {
+        assert!(!outdated(Some("1.2.3"), None));
+        assert!(outdated(Some("1.9.0"), Some("1.10.0")));
+        assert!(!outdated(Some("1.10.0"), Some("1.10.0")));
+        assert!(!outdated(Some("2.0.0"), Some("1.10.0")));
+        assert!(outdated(None, Some("1.0.0")));
+        assert!(outdated(Some("garbage"), Some("1.0.0")));
+        assert_eq!(parse_version("1.2"), None);
+        assert_eq!(parse_version("1.2.3.4"), None);
+    }
 
     #[test]
     fn roles_never_drop_below_operator() {

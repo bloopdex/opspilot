@@ -1,10 +1,14 @@
 //! Alert rules (FR-23): a metric over a threshold for a duration, a check down, an agent offline. One alert fires
 //! per (rule, subject) until the condition clears; its start and end are its history. A firing alert can open an
 //! incident (or join the open one of the same rule and subject) and trigger the rule's enabled automations.
+//! 3.0: an active maintenance window suppresses new alerts on the servers it covers; transitions are queued to the
+//! rule's notification channels; an alert whose affected resources overlap an open incident joins that incident
+//! (correlation through the dependency graph, FR-53).
 
 use crate::api::Shared;
 use crate::engine;
 use crate::graph;
+use crate::notify;
 use crate::runs;
 use crate::store::{self, Audit, audit};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -234,8 +238,48 @@ pub fn open_incident(
 /// An alert that began firing: (rule, alert, message, incident).
 pub type Fired = (i64, i64, String, Option<i64>);
 
+/// The unresolved incident whose affected resources overlap those of a server, with the shared names.
+fn correlated(db: &Connection, server: Option<i64>) -> rusqlite::Result<Option<(i64, String)>> {
+    let Some(server) = server else {
+        return Ok(None);
+    };
+    let ids: Vec<i64> = graph::impact(db, server, None)?
+        .iter()
+        .filter_map(|r| r["id"].as_i64())
+        .collect();
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let list = serde_json::to_string(&ids).unwrap_or_default();
+    db.query_row(
+        "SELECT ir.incident_id, group_concat(r.name, ', ') FROM incident_resources ir
+         JOIN incidents i ON i.id = ir.incident_id JOIN resources r ON r.id = ir.resource_id
+         WHERE i.status <> 'resolved' AND ir.resource_id IN (SELECT value FROM json_each(?1))
+         GROUP BY ir.incident_id ORDER BY ir.incident_id DESC LIMIT 1",
+        [list],
+        |x| Ok((x.get(0)?, x.get(1)?)),
+    )
+    .optional()
+}
+
+fn payload(
+    event: &str,
+    r: &Rule,
+    alert: i64,
+    o: &Observation,
+    incident: Option<i64>,
+    link: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "event": event, "alert": alert, "rule": r.name, "subject": o.subject, "severity": r.severity,
+        "message": o.message, "value": o.value, "incident": incident, "at": store::iso(store::now()),
+        "link": link.map(|l| format!("{}/alerts", l.trim_end_matches('/'))),
+    })
+}
+
 /// One evaluation of every enabled rule. Returns the alerts that started firing, as (rule, alert, incident).
-pub fn evaluate(db: &Connection, now: i64) -> rusqlite::Result<Vec<Fired>> {
+/// `link` is the dashboard's public URL, for notifications.
+pub fn evaluate(db: &Connection, now: i64, link: Option<&str>) -> rusqlite::Result<Vec<Fired>> {
     let mut fired = vec![];
     for r in rules(db)? {
         for o in observe(db, &r, now)? {
@@ -247,6 +291,7 @@ pub fn evaluate(db: &Connection, now: i64) -> rusqlite::Result<Vec<Fired>> {
                 )
                 .optional()?;
             match (o.firing, open) {
+                (Some(true), None) if notify::maintenance(db, o.server_id, now)?.is_some() => {}
                 (Some(true), None) => {
                     db.execute(
                         "INSERT INTO alerts (rule_id, rule_name, subject, server_id, severity, status, message, value, started_at)
@@ -264,9 +309,14 @@ pub fn evaluate(db: &Connection, now: i64) -> rusqlite::Result<Vec<Fired>> {
                                 |x| x.get(0),
                             )
                             .optional()?;
-                        let id = match existing {
-                            Some(i) => i,
-                            None => open_incident(
+                        let joined = match existing {
+                            Some(_) => None,
+                            None => correlated(db, o.server_id)?,
+                        };
+                        let id = match (existing, &joined) {
+                            (Some(i), _) => i,
+                            (None, Some((i, _))) => *i,
+                            (None, None) => open_incident(
                                 db,
                                 &format!("{}: {}", r.name, o.subject),
                                 &r.severity,
@@ -284,7 +334,16 @@ pub fn evaluate(db: &Connection, now: i64) -> rusqlite::Result<Vec<Fired>> {
                             id,
                             None,
                             "alert",
-                            &format!("alert #{alert} firing: {}", o.message),
+                            &format!(
+                                "alert #{alert} firing: {}{}",
+                                o.message,
+                                joined
+                                    .as_ref()
+                                    .map(|(_, shared)| format!(
+                                        " (correlated: it affects {shared})"
+                                    ))
+                                    .unwrap_or_default()
+                            ),
                             Some(alert),
                         );
                         incident = Some(id);
@@ -300,6 +359,13 @@ pub fn evaluate(db: &Connection, now: i64) -> rusqlite::Result<Vec<Fired>> {
                             detail: Some(o.message.clone()),
                         },
                     );
+                    notify::queue_alert(
+                        db,
+                        r.id,
+                        alert,
+                        "firing",
+                        &payload("firing", &r, alert, &o, incident, link),
+                    )?;
                     fired.push((r.id, alert, o.message, incident));
                 }
                 (Some(false), Some((alert, incident))) => {
@@ -317,6 +383,13 @@ pub fn evaluate(db: &Connection, now: i64) -> rusqlite::Result<Vec<Fired>> {
                             Some(alert),
                         );
                     }
+                    notify::queue_alert(
+                        db,
+                        r.id,
+                        alert,
+                        "resolved",
+                        &payload("resolved", &r, alert, &o, incident, link),
+                    )?;
                     audit(
                         db,
                         Audit {
@@ -344,7 +417,7 @@ pub fn evaluate(db: &Connection, now: i64) -> rusqlite::Result<Vec<Fired>> {
 
 /// One alerting pass: evaluate every rule, then start the enabled automations of the rules that began firing.
 pub fn tick(s: &Shared) -> rusqlite::Result<usize> {
-    let fired = evaluate(&s.db(), store::now())?;
+    let fired = evaluate(&s.db(), store::now(), s.settings.public_url.as_deref())?;
     for (rule, alert, message, incident) in &fired {
         let autos: Vec<i64> = s
             .db()

@@ -12,7 +12,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use opspilot_core::protocol::{
     self, EnrollRequest, EnrollResponse, Heartbeat, HeartbeatResponse, Job, JobResult,
-    MAX_OUTPUT_BYTES, MAX_SKEW_SECS, PollResponse, SignedJob,
+    MAX_OUTPUT_BYTES, MAX_SKEW_SECS, PollResponse, RotateRequest, RotateResponse, SignedJob,
 };
 use opspilot_core::sign;
 use rusqlite::{OptionalExtension, params};
@@ -26,6 +26,7 @@ pub fn routes() -> Router<Shared> {
         .route("/heartbeat", post(heartbeat))
         .route("/poll", post(poll))
         .route("/result", post(result))
+        .route("/rotate", post(rotate))
         .layer(DefaultBodyLimit::max(1024 * 1024))
 }
 
@@ -216,7 +217,7 @@ async fn enroll(
         params![now, th],
     )?;
     tx.execute(
-        "UPDATE servers SET agent_id = ?1, agent_key = ?2, enrolled_at = ?3, revoked_at = NULL, last_seen = NULL,
+        "UPDATE servers SET agent_id = ?1, agent_key = ?2, enrolled_at = ?3, revoked_at = NULL, last_seen = NULL, rotate_requested_at = NULL,
              hostname = ?4, os = ?5, kernel = ?6, arch = ?7, agent_version = ?8, protocol = ?9, updated_at = ?3
          WHERE id = ?10",
         params![
@@ -322,10 +323,66 @@ async fn heartbeat(
             disk_total as i64
         ],
     )?;
+    let rotate_key: bool = db.query_row(
+        "SELECT rotate_requested_at IS NOT NULL FROM servers WHERE id = ?1",
+        [a.server_id],
+        |r| r.get(0),
+    )?;
     Ok(Json(HeartbeatResponse {
         heartbeat_secs: HEARTBEAT_SECS,
         server_time: now,
+        rotate_key,
     }))
+}
+
+/// The agent's new public key, signed with its current key, after an administrator asked for a rotation. Sent again
+/// signed with the new key, it confirms the rotation (the agent restarts mid-rotation).
+async fn rotate(
+    State(s): State<Shared>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Json<RotateResponse>> {
+    let a = verify_agent(&s, &method, &uri, &headers, &body)?;
+    let req: RotateRequest = parse(&body)?;
+    let key = sign::unb64(&req.public_key)
+        .filter(|k| k.len() == 32)
+        .ok_or_else(|| ApiError::bad_request("public_key is a base64 Ed25519 public key"))?;
+    let db = s.db();
+    let (current, requested, rotated): (Vec<u8>, Option<i64>, Option<i64>) = db.query_row(
+        "SELECT agent_key, rotate_requested_at, key_rotated_at FROM servers WHERE id = ?1",
+        [a.server_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let now = store::now();
+    if key == current {
+        // Already stored: this request was signed with it, so the agent holds it.
+        return Ok(Json(RotateResponse {
+            rotated_at: rotated.unwrap_or(now),
+        }));
+    }
+    if requested.is_none() {
+        return Err(ApiError::conflict(
+            "no key rotation was requested for this agent",
+        ));
+    }
+    db.execute(
+        "UPDATE servers SET agent_key = ?1, rotate_requested_at = NULL, key_rotated_at = ?2 WHERE id = ?3",
+        params![key, now, a.server_id],
+    )?;
+    audit(
+        &db,
+        Audit {
+            actor: None,
+            action: "agent_key_rotated",
+            target: Some(format!("server {}", a.server_name)),
+            outcome: "ok",
+            ip: None,
+            detail: Some(format!("agent {}", a.agent_id)),
+        },
+    );
+    Ok(Json(RotateResponse { rotated_at: now }))
 }
 
 /// Claims the agent's oldest queued job, if execution is not stopped. Returns it signed.

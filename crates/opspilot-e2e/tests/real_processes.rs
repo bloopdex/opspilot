@@ -361,6 +361,51 @@ fn control_plane_agent_and_cli_end_to_end() {
         "{out}"
     );
 
+    // Key rotation (3.0): asked by an admin, done by the agent at its next heartbeat; work continues on the new key.
+    let old_key = std::fs::read(state.join("agent.key")).unwrap();
+    let (s, v) = http.call("POST", &format!("/servers/{sid}/rotate-key"), json!({}));
+    assert_eq!(s, 200, "{v}");
+    wait_until("the agent to rotate its key", || {
+        let (_, v) = http.call("GET", &format!("/servers/{sid}"), Value::Null);
+        v["agent"]["key_rotated_at"].is_string()
+    });
+    assert_ne!(std::fs::read(state.join("agent.key")).unwrap(), old_key);
+    assert!(!state.join("agent.key.new").exists());
+    let (code, out, err) = cli(&cfg, &["exec", "local-1", "system.info"], None);
+    assert_eq!(code, 0, "{out}{err}");
+
+    // Maintenance and reports from the CLI.
+    let (code, out, err) = cli(
+        &cfg,
+        &[
+            "--json",
+            "maintenance",
+            "start",
+            "patching",
+            "--server",
+            "local-1",
+            "--minutes",
+            "5",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let mid = serde_json::from_str::<Value>(&out).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let (code, out, _) = cli(&cfg, &["maintenance", "list"], None);
+    assert!(
+        code == 0 && out.contains("patching") && out.contains("active"),
+        "{out}"
+    );
+    let (code, out, err) = cli(&cfg, &["maintenance", "end", &mid.to_string()], None);
+    assert_eq!(code, 0, "{out}{err}");
+    let (code, out, err) = cli(&cfg, &["report", "--days", "1"], None);
+    assert!(
+        code == 0 && out.contains("executions: ") && out.contains("succeeded"),
+        "{out}{err}"
+    );
+
     // Revocation: the agent is cut off and exits with code 3.
     let (s, _) = http.call(
         "POST",

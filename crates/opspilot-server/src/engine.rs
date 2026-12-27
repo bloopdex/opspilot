@@ -130,14 +130,17 @@ pub struct CheckSpec {
     pub expect_status: Option<i64>,
     pub body_contains: Option<String>,
     pub timeout_secs: u64,
+    /// HTTPS only: down when the certificate expires within this many days (3.0).
+    pub cert_warn_days: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct CheckOutcome {
     pub ok: bool,
     pub latency_ms: Option<i64>,
     pub status_code: Option<i64>,
     pub error: Option<String>,
+    pub cert_expires_at: Option<i64>,
 }
 
 use opspilot_core::net::forbidden_addr;
@@ -194,6 +197,7 @@ pub fn run_check(c: &CheckSpec) -> CheckOutcome {
         latency_ms: ms,
         status_code: code,
         error: Some(e),
+        cert_expires_at: None,
     };
     let Some((host, port)) = target_host_port(&c.kind, &c.target) else {
         return fail("the target has no host and port".into(), None, None);
@@ -209,6 +213,7 @@ pub fn run_check(c: &CheckSpec) -> CheckOutcome {
                 latency_ms: Some(started.elapsed().as_millis() as i64),
                 status_code: None,
                 error: None,
+                cert_expires_at: None,
             },
             Err(e) => fail(format!("connect to {}: {e}", addrs[0]), None, None),
         };
@@ -251,12 +256,39 @@ pub fn run_check(c: &CheckSpec) -> CheckOutcome {
                     );
                 }
             }
-            CheckOutcome {
+            let mut out = CheckOutcome {
                 ok: true,
                 latency_ms: Some(ms),
                 status_code: Some(code),
                 error: None,
+                cert_expires_at: None,
+            };
+            if let Some(warn) = c
+                .cert_warn_days
+                .filter(|_| c.target.starts_with("https://"))
+            {
+                match crate::tlscert::leaf_not_after(
+                    addrs[0],
+                    &host,
+                    timeout,
+                    crate::tlscert::webpki(),
+                ) {
+                    Ok(at) => {
+                        out.cert_expires_at = Some(at);
+                        let days = (at - store::now()).div_euclid(86_400);
+                        if days < warn {
+                            out.ok = false;
+                            out.error = Some(if days < 0 {
+                                "the certificate has expired".into()
+                            } else {
+                                format!("the certificate expires in {days} day(s)")
+                            });
+                        }
+                    }
+                    Err(e) => return fail(e, Some(code), Some(ms)),
+                }
             }
+            out
         }
         Err(e) => fail(e.to_string(), None, None),
     }
@@ -289,8 +321,9 @@ pub fn record_check(
     };
     db.execute(
         "UPDATE checks SET status = ?1, status_since = CASE WHEN status = ?1 THEN status_since ELSE ?2 END,
-             last_checked = ?2, last_latency_ms = ?3, last_error = ?4, consecutive_failures = ?5 WHERE id = ?6",
-        params![status, now, o.latency_ms, o.error, fails, c.id],
+             last_checked = ?2, last_latency_ms = ?3, last_error = ?4, consecutive_failures = ?5,
+             cert_expires_at = coalesce(?7, cert_expires_at) WHERE id = ?6",
+        params![status, now, o.latency_ms, o.error, fails, c.id, o.cert_expires_at],
     )?;
     if status != prev && prev != "unknown" {
         audit(
@@ -317,7 +350,7 @@ pub async fn checker(state: Shared) {
         let due: Vec<CheckSpec> = {
             let db = state.db();
             let Ok(mut st) = db.prepare_cached(
-                "SELECT id, name, kind, target, expect_status, body_contains, timeout_secs FROM checks
+                "SELECT id, name, kind, target, expect_status, body_contains, timeout_secs, cert_warn_days FROM checks
                  WHERE enabled = 1 AND (last_checked IS NULL OR last_checked + interval_secs <= ?1)",
             ) else {
                 continue;
@@ -331,6 +364,7 @@ pub async fn checker(state: Shared) {
                     expect_status: r.get(4)?,
                     body_contains: r.get(5)?,
                     timeout_secs: r.get::<_, i64>(6)? as u64,
+                    cert_warn_days: r.get(7)?,
                 })
             })
             .and_then(|rows| rows.collect())
@@ -414,6 +448,7 @@ mod tests {
             expect_status: None,
             body_contains: None,
             timeout_secs: 2,
+            cert_warn_days: None,
         });
         assert!(!o.ok && o.error.unwrap().contains("metadata"));
     }
@@ -433,6 +468,7 @@ mod tests {
             expect_status: None,
             body_contains: body.map(String::from),
             timeout_secs: 3,
+            cert_warn_days: None,
         };
         let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         assert!(run_check(&spec("tcp", tcp.local_addr().unwrap().to_string(), None)).ok);
@@ -481,18 +517,16 @@ mod tests {
             expect_status: None,
             body_contains: None,
             timeout_secs: 5,
+            cert_warn_days: None,
         };
         let ok = CheckOutcome {
             ok: true,
             latency_ms: Some(1),
-            status_code: None,
-            error: None,
+            ..Default::default()
         };
         let bad = CheckOutcome {
-            ok: false,
-            latency_ms: None,
-            status_code: None,
             error: Some("x".into()),
+            ..Default::default()
         };
         let status = |db: &rusqlite::Connection| -> String {
             db.query_row("SELECT status FROM checks WHERE id = 1", [], |r| r.get(0))

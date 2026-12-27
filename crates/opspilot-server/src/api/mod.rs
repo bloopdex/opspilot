@@ -8,7 +8,9 @@ mod checks;
 pub mod executions;
 mod incidents;
 pub mod inventory;
+pub mod notifications;
 pub mod procedures;
+pub mod reports;
 mod system;
 
 pub use access::{local_reset, prepare_setup};
@@ -22,7 +24,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json_, json};
 use std::collections::HashMap;
@@ -40,6 +42,8 @@ pub struct AppState {
     // Upgrade to a pool if request latency shows contention.
     db: Mutex<Connection>,
     pub signer: opspilot_core::sign::Signer,
+    /// Seals notification channel URLs at rest.
+    pub sealer: crate::crypto::Sealer,
     pub started: Instant,
     limits: Mutex<Windows>,
     pub dispatch: crate::engine::Dispatch,
@@ -58,6 +62,7 @@ impl AppState {
         transport: Transport,
         db: Connection,
         signer: opspilot_core::sign::Signer,
+        sealer: crate::crypto::Sealer,
     ) -> Shared {
         let hosts = settings.accepted_hosts();
         Arc::new(AppState {
@@ -66,6 +71,7 @@ impl AppState {
             hosts,
             db: Mutex::new(db),
             signer,
+            sealer,
             started: Instant::now(),
             limits: Mutex::new(HashMap::new()),
             dispatch: crate::engine::Dispatch::default(),
@@ -288,7 +294,60 @@ pub struct Auth {
     pub via_token: bool,
 }
 
+/// SQL: `col` (a server id) is within the scope bound as parameter `?n` (a JSON array of group ids, or NULL).
+pub fn server_in_scope(col: &str, n: usize) -> String {
+    format!(
+        "(?{n} IS NULL OR {col} IN (SELECT id FROM servers WHERE group_id IN (SELECT value FROM json_each(?{n}))))"
+    )
+}
+
 impl Auth {
+    /// The server groups this user is limited to, as a JSON array for SQL; None means every server (3.0, FR-5).
+    /// Admins are never limited.
+    pub fn scope(&self, db: &Connection) -> rusqlite::Result<Option<String>> {
+        if self.role == Role::Admin {
+            return Ok(None);
+        }
+        let scoped: bool = db.query_row(
+            "SELECT scoped FROM users WHERE id = ?1",
+            [self.user_id],
+            |r| r.get(0),
+        )?;
+        if !scoped {
+            return Ok(None);
+        }
+        let ids: Vec<i64> = db
+            .prepare_cached(
+                "SELECT group_id FROM user_groups WHERE user_id = ?1 ORDER BY group_id",
+            )?
+            .query_map([self.user_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Some(
+            serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into()),
+        ))
+    }
+
+    /// A server outside the user's scope is "not found": a scoped user does not learn that it exists.
+    pub fn see_server(&self, db: &Connection, server: i64) -> ApiResult<()> {
+        let scope = self.scope(db)?;
+        if scope.is_none() {
+            return Ok(());
+        }
+        let ok: bool = db.query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM servers WHERE id = ?1 AND {})",
+                server_in_scope("id", 2)
+            ),
+            params![server, scope],
+            |r| r.get(0),
+        )?;
+        if ok {
+            Ok(())
+        } else {
+            Err(ApiError::not_found("server"))
+        }
+    }
+
     pub fn require(&self, r: Role) -> ApiResult<()> {
         if self.role >= r {
             Ok(())
@@ -442,6 +501,8 @@ pub fn router(state: Shared) -> Router {
         .merge(checks::routes())
         .merge(procedures::routes())
         .merge(incidents::routes())
+        .merge(notifications::routes())
+        .merge(reports::routes())
         .merge(system::routes())
         .fallback(|| async { ApiError::not_found("endpoint") });
     let mut app = Router::new()
@@ -573,3 +634,5 @@ mod tests {
 mod tests_e2e;
 #[cfg(test)]
 mod tests_v2;
+#[cfg(test)]
+mod tests_v3;

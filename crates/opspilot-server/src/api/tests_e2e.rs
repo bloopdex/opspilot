@@ -30,7 +30,13 @@ pub fn start() -> Srv {
     let transport = settings.transport().unwrap();
     let db = store::open(&dir.path().join("state.db")).unwrap();
     let signer = crypto::load_signer(dir.path()).unwrap();
-    let state = AppState::new(settings, transport, db, signer);
+    let state = AppState::new(
+        settings,
+        transport,
+        db,
+        signer,
+        crate::crypto::Sealer::from_bytes(&[9; 32]).unwrap(),
+    );
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -64,7 +70,13 @@ pub fn restart(srv: &Srv) -> Shared {
     let transport = settings.transport().unwrap();
     let db = store::open(&srv.dir.path().join("state.db")).unwrap();
     let signer = crypto::load_signer(srv.dir.path()).unwrap();
-    AppState::new(settings, transport, db, signer)
+    AppState::new(
+        settings,
+        transport,
+        db,
+        signer,
+        crate::crypto::Sealer::from_bytes(&[9; 32]).unwrap(),
+    )
 }
 
 /// A browser-like client: session cookie + CSRF header, or a Bearer token.

@@ -20,7 +20,7 @@ pub fn routes() -> Router<Shared> {
 
 const COLS: &str = "c.id, c.name, c.kind, c.target, c.expect_status, c.body_contains, c.interval_secs, c.timeout_secs,
     c.enabled, c.server_id, s.name, c.status, c.status_since, c.last_checked, c.last_latency_ms, c.last_error,
-    c.consecutive_failures, c.created_at";
+    c.consecutive_failures, c.created_at, c.cert_warn_days, c.cert_expires_at";
 
 fn row_json(r: &rusqlite::Row) -> rusqlite::Result<J> {
     Ok(json!({
@@ -32,6 +32,7 @@ fn row_json(r: &rusqlite::Row) -> rusqlite::Result<J> {
         "status": r.get::<_, String>(11)?, "status_since": iso_opt(r.get(12)?), "last_checked": iso_opt(r.get(13)?),
         "last_latency_ms": r.get::<_, Option<i64>>(14)?, "last_error": r.get::<_, Option<String>>(15)?,
         "consecutive_failures": r.get::<_, i64>(16)?, "created_at": iso(r.get(17)?),
+        "cert_warn_days": r.get::<_, Option<i64>>(18)?, "cert_expires_at": iso_opt(r.get(19)?),
     }))
 }
 
@@ -71,6 +72,8 @@ struct CheckReq {
     body_contains: Option<String>,
     interval_secs: Option<i64>,
     timeout_secs: Option<i64>,
+    /// HTTPS checks: down when the certificate expires within this many days (1–365); 0 turns it off.
+    cert_warn_days: Option<i64>,
     enabled: Option<bool>,
     server_id: Option<i64>,
     confirm: Option<String>,
@@ -84,7 +87,20 @@ fn validate(
     body: Option<&str>,
     interval: i64,
     timeout: i64,
+    cert_warn_days: Option<i64>,
 ) -> ApiResult<()> {
+    if let Some(w) = cert_warn_days {
+        if !(1..=365).contains(&w) {
+            return Err(ApiError::bad_request(
+                "cert_warn_days must be 1–365, or 0 to turn it off",
+            ));
+        }
+        if kind != "http" || !target.starts_with("https://") {
+            return Err(ApiError::bad_request(
+                "cert_warn_days needs an https:// target",
+            ));
+        }
+    }
     match kind {
         "http" => {
             opspilot_core::actions::validate("check.http", &json!({ "url": target }))
@@ -136,12 +152,13 @@ async fn create(
         r.body_contains.as_deref(),
         interval,
         timeout,
+        r.cert_warn_days.filter(|w| *w != 0),
     )?;
     let db = s.db();
     let res = db.execute(
-        "INSERT INTO checks (name, kind, target, expect_status, body_contains, interval_secs, timeout_secs, enabled, server_id, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![name, kind, target, r.expect_status, r.body_contains, interval, timeout, r.enabled.unwrap_or(true), r.server_id, store::now()],
+        "INSERT INTO checks (name, kind, target, expect_status, body_contains, interval_secs, timeout_secs, enabled, server_id, created_at, cert_warn_days)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![name, kind, target, r.expect_status, r.body_contains, interval, timeout, r.enabled.unwrap_or(true), r.server_id, store::now(), r.cert_warn_days.filter(|w| *w != 0)],
     );
     match res {
         Err(rusqlite::Error::SqliteFailure(e, _))
@@ -196,14 +213,28 @@ async fn update(
     let timeout = r
         .timeout_secs
         .unwrap_or(cur["timeout_secs"].as_i64().unwrap_or(10));
-    validate(&kind, &target, expect, body.as_deref(), interval, timeout)?;
+    let warn = match r.cert_warn_days {
+        Some(0) => None,
+        Some(w) => Some(w),
+        None => cur["cert_warn_days"].as_i64(),
+    };
+    validate(
+        &kind,
+        &target,
+        expect,
+        body.as_deref(),
+        interval,
+        timeout,
+        warn,
+    )?;
     if let Some(n) = &r.name {
         super::inventory::validate_name("check", n)?;
     }
     db.execute(
         "UPDATE checks SET name = coalesce(?1, name), kind = ?2, target = ?3, expect_status = ?4, body_contains = ?5,
-             interval_secs = ?6, timeout_secs = ?7, enabled = coalesce(?8, enabled), server_id = coalesce(?9, server_id) WHERE id = ?10",
-        params![r.name, kind, target, expect, body, interval, timeout, r.enabled, r.server_id, id],
+             interval_secs = ?6, timeout_secs = ?7, enabled = coalesce(?8, enabled), server_id = coalesce(?9, server_id),
+             cert_warn_days = ?11, cert_expires_at = CASE WHEN ?11 IS NULL THEN NULL ELSE cert_expires_at END WHERE id = ?10",
+        params![r.name, kind, target, expect, body, interval, timeout, r.enabled, r.server_id, id, warn],
     )?;
     audit(
         &db,

@@ -11,7 +11,8 @@ pub struct Client {
     agent: ureq::Agent,
     base: String,
     agent_id: String,
-    key: Signer,
+    /// Replaced when the key is rotated.
+    key: std::sync::RwLock<Signer>,
 }
 
 /// A failed request: HTTP status (0 for transport errors), the server's error code and its message.
@@ -36,6 +37,11 @@ impl Failure {
     /// The agent must stop: it was revoked or is unknown (re-enrollment needed).
     pub fn is_fatal(&self) -> bool {
         self.status == 401 && (self.code == "agent_revoked" || self.code == "unknown_agent")
+    }
+
+    /// The control plane answered and refused (4xx). Anything else (no answer, a 5xx) leaves the outcome unknown.
+    pub fn is_refusal(&self) -> bool {
+        (400..500).contains(&self.status)
     }
 }
 
@@ -123,8 +129,16 @@ impl Client {
             agent,
             base: base.trim_end_matches('/').to_string(),
             agent_id: agent_id.to_string(),
-            key,
+            key: std::sync::RwLock::new(key),
         }
+    }
+
+    /// Signs further requests with `key`; returns the previous one.
+    pub fn set_key(&self, key: Signer) -> Signer {
+        std::mem::replace(
+            &mut *self.key.write().unwrap_or_else(|p| p.into_inner()),
+            key,
+        )
     }
 
     pub fn post<B: Serialize, T: DeserializeOwned>(
@@ -139,6 +153,8 @@ impl Client {
         let time = crate::now();
         let sig = self
             .key
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
             .sign(&sign::request_message("POST", path, time, &nonce, &body));
         decode(
             self.agent

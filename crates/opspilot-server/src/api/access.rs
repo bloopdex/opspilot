@@ -432,11 +432,17 @@ fn user_json(r: &rusqlite::Row) -> rusqlite::Result<J> {
         "disabled": r.get::<_, bool>(3)?, "must_change_password": r.get::<_, bool>(4)?,
         "locked": r.get::<_, Option<i64>>(5)?.is_some_and(|t| t > now),
         "created_at": iso(r.get(6)?), "active_sessions": r.get::<_, i64>(7)?,
+        "groups": if r.get::<_, bool>(8)? {
+            serde_json::from_str::<J>(&r.get::<_, String>(9)?).unwrap_or(J::Null)
+        } else {
+            J::Null
+        },
     }))
 }
 
 const USER_COLS: &str = "id, username, role, disabled, must_change_password, locked_until, created_at, \
-    (SELECT count(*) FROM sessions s WHERE s.user_id = users.id AND s.expires_at > strftime('%s','now'))";
+    (SELECT count(*) FROM sessions s WHERE s.user_id = users.id AND s.expires_at > strftime('%s','now')), scoped, \
+    (SELECT json_group_array(group_id) FROM user_groups ug WHERE ug.user_id = users.id)";
 
 async fn list_users(State(s): State<Shared>, a: Auth) -> ApiResult<Json<J>> {
     a.require(Role::Admin)?;
@@ -507,6 +513,16 @@ struct UpdateUserReq {
     disabled: Option<bool>,
     /// Clears a lockout after failed sign-ins.
     unlock: Option<bool>,
+    /// The server groups the user is limited to (3.0); null removes the limit, [] allows no server.
+    #[serde(default, deserialize_with = "groups_or_null")]
+    groups: Option<Option<Vec<i64>>>,
+}
+
+/// An absent field (None) differs from an explicit null (Some(None)).
+fn groups_or_null<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<Vec<i64>>>, D::Error> {
+    Option::<Vec<i64>>::deserialize(d).map(Some)
 }
 
 async fn update_user(
@@ -550,6 +566,28 @@ async fn update_user(
             [id],
         )?;
     }
+    if let Some(groups) = &r.groups {
+        for g in groups.iter().flatten() {
+            if !tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM groups WHERE id = ?1)",
+                [g],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Err(ApiError::unprocessable(format!("no group #{g}")));
+            }
+        }
+        tx.execute("DELETE FROM user_groups WHERE user_id = ?1", [id])?;
+        for g in groups.iter().flatten() {
+            tx.execute(
+                "INSERT OR IGNORE INTO user_groups (user_id, group_id) VALUES (?1, ?2)",
+                params![id, g],
+            )?;
+        }
+        tx.execute(
+            "UPDATE users SET scoped = ?1 WHERE id = ?2",
+            params![groups.is_some(), id],
+        )?;
+    }
     // A role change or disabling ends the user's sessions, so the new rights apply at once.
     if new_role != role || new_disabled != disabled {
         tx.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
@@ -564,11 +602,16 @@ async fn update_user(
             outcome: "ok",
             ip: Some(&a.ip),
             detail: Some(format!(
-                "role {new_role}, disabled {new_disabled}{}",
+                "role {new_role}, disabled {new_disabled}{}{}",
                 if r.unlock == Some(true) {
                     ", unlocked"
                 } else {
                     ""
+                },
+                match &r.groups {
+                    Some(Some(g)) => format!(", limited to groups {g:?}"),
+                    Some(None) => ", not limited to groups".into(),
+                    None => String::new(),
                 }
             )),
         },
