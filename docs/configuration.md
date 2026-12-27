@@ -28,6 +28,13 @@ The server starts only in one of these three setups:
 Plain HTTP on a non-loopback address is refused at startup. Agents send signed requests, but sessions, passwords and
 enrollment tokens need TLS.
 
+### Outbound connections and proxies
+
+HTTP, TCP and TLS checks (on the server and on agents) and notification deliveries connect directly. They ignore
+`HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` (4.1): through a proxy, the address guard that keeps checks away from
+cloud metadata services could not see where the connection goes. The agent's own connection to the control plane
+does use those variables.
+
 ### Execution policy (dashboard)
 
 **Settings** (admins):

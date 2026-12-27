@@ -48,6 +48,9 @@ cp packaging/agent.toml.example ./agent.toml       # then allow what you want to
 | `cd web && npm test` | Dashboard unit tests (Vitest, jsdom) |
 | `cd web && npx playwright test` | Browser end-to-end with axe, against a real server and agent (needs both builds) |
 
+After changing a route or a request type, regenerate the API description with `node scripts/gen-openapi.mjs` (from
+the repository root; it reads the version from `Cargo.toml`); the server test fails while the two disagree.
+
 In tests, the server's long-poll hold is 1 s instead of 25 s (`POLL_HOLD_SECS`), so the API suite runs in seconds.
 
 ## Adding an action

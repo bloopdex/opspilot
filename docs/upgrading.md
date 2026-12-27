@@ -15,20 +15,25 @@ version). Three interfaces carry their own version:
 
 1. Read the release notes in [CHANGELOG.md](../CHANGELOG.md) for every version you are skipping.
 2. **Back up** the data directory ([backup-and-restore.md](backup-and-restore.md)).
-3. Stop the server, replace the binary and the `web/` directory (or pull the new image), and start it.
+3. Replace the binaries and the `web/` directory, then restart. With systemd (4.1), from the extracted archive:
+   `sudo sh packaging/install-server.sh`, then `sudo systemctl restart opspilot-server`; the installer keeps
+   `server.env` and the data and prints the backup command for step 2. With the container: pull the new image and
+   recreate the container.
 4. The server applies pending migrations in one transaction each, then starts. If a migration fails, the database is
    left at the previous version and the server exits with the error.
 5. Check **Settings → Control plane** for the version and schema.
 
 **Downgrading** is not supported. An older server refuses a database migrated by a newer one ("state database
-version N is newer than this server"). To go back, restore the backup taken in step 2.
+version N is newer than this server"). To go back (a rollback): stop the server, install the older binaries and
+`web/`, restore the backup taken in step 2 with the older `opspilot-server restore`, and start it. Going back from
+4.1.0 to 4.0.0 this way is tested by `scripts/test-linux-install.sh` in CI.
 
 ## Agents
 
 Upgrade the control plane first, then agents, one host at a time:
 
 ```sh
-sudo install -m 0755 opspilot-agent /usr/local/bin/opspilot-agent
+sudo sh packaging/install-agent.sh ./opspilot-agent     # 4.1; before: sudo install -m 0755 opspilot-agent /usr/local/bin/
 sudo systemctl restart opspilot-agent
 ```
 
@@ -39,6 +44,29 @@ Each release states which agent protocol versions it accepts. Within a major ver
 previous agents.
 
 ## Version notes
+
+### 4.1.0
+
+- **No schema change** (still 4): 4.1.0 and 4.0.0 open each other's databases, so going back needs no restore.
+- **The control plane's service user is `opspilot-server`** (it was `opspilot`, the agent's user too, so an agent on the
+  same host could read the job-signing key). `packaging/install-server.sh` creates the user and installs the new unit;
+  at the next start systemd hands `/var/lib/opspilot-server` to it (`StateDirectory=`). Re-own what you added for the
+  old user: TLS key files, and backup directories (`sudo chown -R opspilot-server: /var/backups/opspilot`). Run
+  `backup` and `restore` as `opspilot-server` from now on. Keep the `opspilot` user if an agent runs on the host;
+  remove it otherwise.
+- **A password change or reset also ends the user's API tokens.** Sign in to the CLI again (`opspilot login`) after
+  changing your password.
+- **Checks, check-driven automations:** changing or deleting a check that an automation's alert rule watches now
+  needs the admin role (operators get 403).
+- **Group-limited users** see only their servers' events in incident timelines, and create, change or remove only
+  resources on their servers.
+- **The CLI** refuses `http://` URLs other than this machine's, and has `--ca-file` for a private CA.
+- **Checks and notifications ignore `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`**: through a proxy the address guard
+  could not see where a check connects. Notification channels behind a mandatory proxy no longer reach it.
+- **State directories are made owner-only at start** (agent, control plane, backups): mode 0700 on Unix, an owner-only
+  ACL on Windows. Where that is not possible (not the owner), a warning is printed and nothing else changes.
+- **API v1** gains `anchor_status` and `verified_at` in `GET /audit/verify`; each verification is recorded in the
+  audit log as `audit_verify`. Agent protocol 1 is unchanged.
 
 ### 4.0.0
 

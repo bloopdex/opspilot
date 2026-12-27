@@ -221,14 +221,18 @@ sudo systemctl disable --now opspilot-agent
 sudo rm -rf /etc/systemd/system/opspilot-agent.service /usr/local/bin/opspilot-agent /var/lib/opspilot /etc/opspilot/agent.toml
 sudo userdel opspilot
 sudo systemctl disable --now opspilot-server
-sudo rm -rf /etc/systemd/system/opspilot-server.service /usr/local/bin/opspilot-server /usr/local/bin/opspilot \
-  /usr/share/opspilot /etc/opspilot
+sudo rm -rf /etc/systemd/system/opspilot-server.service /usr/local/bin/opspilot-server /usr/local/bin/opspilot
+sudo rm -rf /usr/share/opspilot /etc/opspilot/server.env /etc/systemd/system/opspilot-server.service.bak
 sudo systemctl daemon-reload
 sudo test -d /var/lib/opspilot-server || fail "uninstalling removed the control plane's data"
+# This test's CA copy; then /etc/opspilot must be empty: rmdir fails otherwise.
+sudo rm -f /etc/opspilot/ca.pem
+sudo rmdir /etc/opspilot
 sudo rm -rf /var/lib/opspilot-server /var/backups/opspilot
 sudo userdel opspilot-server
 for p in /usr/local/bin/opspilot-agent /usr/local/bin/opspilot-server /etc/opspilot /var/lib/opspilot \
-  /etc/systemd/system/opspilot-server.service /etc/systemd/system/opspilot-agent.service /usr/share/opspilot; do
+  /etc/systemd/system/opspilot-server.service /etc/systemd/system/opspilot-server.service.bak \
+  /etc/systemd/system/opspilot-agent.service /usr/share/opspilot; do
   [ ! -e "$p" ] || fail "left behind: $p"
 done
 if id opspilot 2>/dev/null || id opspilot-server 2>/dev/null; then fail "users left behind"; fi

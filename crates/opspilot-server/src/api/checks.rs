@@ -146,7 +146,9 @@ async fn create(
     super::inventory::validate_name("check", &name)?;
     let kind = r.kind.clone().unwrap_or_default();
     let target = r.target.clone().unwrap_or_default();
-    let (interval, timeout) = (r.interval_secs.unwrap_or(60), r.timeout_secs.unwrap_or(10));
+    let interval = r.interval_secs.unwrap_or(60);
+    // The default timeout stays under a short interval, so `--interval 10` alone is accepted.
+    let timeout = r.timeout_secs.unwrap_or((interval - 1).clamp(1, 10));
     validate(
         &kind,
         &target,

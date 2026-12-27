@@ -23,16 +23,20 @@ the rest of your host configuration.
 The service user writes the backup, so give it a directory of its own first (once):
 
 ```sh
-sudo install -d -o opspilot -g opspilot -m 0700 /var/backups/opspilot
-sudo -u opspilot opspilot-server backup --data-dir /var/lib/opspilot-server --out /var/backups/opspilot/$(date +%F)
+sudo install -d -o opspilot-server -g opspilot-server -m 0700 /var/backups/opspilot
+sudo -u opspilot-server opspilot-server backup --data-dir /var/lib/opspilot-server --out /var/backups/opspilot/$(date +%F)
 ```
+
+The service user is `opspilot-server` since 4.1 (`opspilot` before: use that name on an installation that still runs
+the 4.0 unit).
 
 It runs while the server runs: the database is copied with SQLite's `VACUUM INTO`, a consistent snapshot that
 includes what is still in the WAL. The output directory must not exist or be empty; on Unix it is made 0700 and every
 file in it 0600 (the command fails if it cannot, for example on a directory that belongs to someone else). It holds
 `state.db`, `signing.key`, `secrets.key` and `manifest.json`: the SHA-256 of each file, the schema version and the
 audit log's last record and head. Keep the backups where only administrators can read them: `state.db` holds password
-and token hashes, and the keys are secrets. On Windows the files take the permissions of the folder they are in.
+and token hashes, and the keys are secrets. On Windows (4.1) the backup directory gets an owner-only ACL (SYSTEM,
+Administrators and the account that ran the command) that its files inherit; the command fails if it cannot set it.
 
 A broken audit chain does not stop a backup (a copy is most needed then): the command warns, and the manifest records
 where the chain breaks.
@@ -51,7 +55,7 @@ next to it (never `cp` a running database: the WAL would be missing).
 
 ```sh
 sudo systemctl stop opspilot-server
-sudo -u opspilot opspilot-server restore --data-dir /var/lib/opspilot-server --from /var/backups/opspilot/2026-12-27
+sudo -u opspilot-server opspilot-server restore --data-dir /var/lib/opspilot-server --from /var/backups/opspilot/2026-12-27
 sudo systemctl start opspilot-server
 ```
 

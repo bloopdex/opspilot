@@ -144,7 +144,7 @@ while it lasts).
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
-| GET, POST | `/checks` | viewer / operator | `{name, kind: http\|tcp, target, expect_status?, body_contains?, interval_secs?, timeout_secs?, enabled?, server_id?, cert_warn_days?}`; `cert_warn_days` (3.0, https:// targets, 1–365; 0 on PATCH turns it off): down when the certificate expires within that many days. Checks show `cert_expires_at` |
+| GET, POST | `/checks` | viewer / operator | `{name, kind: http\|tcp, target, expect_status?, body_contains?, interval_secs? (10–86400, default 60), timeout_secs? (1–60, under the interval; default 10, or interval − 1 when that is shorter), enabled?, server_id?, cert_warn_days?}`; `cert_warn_days` (3.0, https:// targets, 1–365; 0 on PATCH turns it off): down when the certificate expires within that many days. Checks show `cert_expires_at` |
 | GET, PATCH | `/checks/{id}` | viewer / operator | |
 | DELETE | `/checks/{id}` | operator | `{confirm: name}` |
 | POST | `/checks/{id}/run` | operator | run at the next tick (202) |
@@ -156,7 +156,7 @@ while it lasts).
 |---|---|---|---|
 | GET | `/overview` | viewer | server counts by status, attention reasons, checks, active and failed executions, emergency stop; since 2.0 `alerts`, `incidents`, `pending_approvals`, `running_runs`; since 3.0 `maintenance` (active windows) |
 | GET | `/audit?actor=&action=` | admin | paged |
-| GET | `/audit/verify?anchor=<id>:<hash>` | admin | 4.0: recomputes the audit hash chain: `{intact, records, last_id, head, anchor, anchor_matches, broken_at, reason}`. Note `anchor` elsewhere and pass it later: a removal at the end, or a chain rebuilt after an edit, only shows there. One verification at a time (409) |
+| GET | `/audit/verify?anchor=<id>:<hash>` | admin | 4.0: recomputes the audit hash chain: `{intact, records, last_id, head, anchor, anchor_matches, anchor_status, broken_at, reason, verified_at}`. Note `anchor` elsewhere and pass it later: a removal at the end, or a chain rebuilt after an edit, only shows there. `anchor_status` (4.1): `matches`, `differs` (the record has another hash), `missing` (no such record any more) or null. One verification at a time (409). Each verification is recorded as `audit_verify` (4.1) |
 | GET | `/system/info` | viewer | version, protocol range, schema version, transport, uptime, emergency stop, control-plane public key |
 | GET, PUT | `/system/policy` | viewer / admin | `{"required_role": {"observe": "operator", "operate": "operator", "disruptive": "admin"}, "approval": {"observe": false, "operate": false, "disruptive": false}, "min_agent_version": null}` (`approval` since 2.0; `min_agent_version` since 3.0: `major.minor.patch`, `""` removes it. Older or unknown agents get `agent.outdated: true` and an overview attention reason; they keep working) |
 | POST | `/system/emergency-stop` | admin | `{enabled: bool, reason?}` |

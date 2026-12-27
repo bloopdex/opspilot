@@ -95,9 +95,9 @@ Each host has its own kill switch: `[execution] enabled = false` in `agent.toml`
 |---|---|---|
 | User passwords | Argon2id hash | At least 12 characters; 5 failures lock the account for 15 minutes; sign-in is rate-limited per address |
 | Sessions | random 256-bit token, hashed | `HttpOnly; SameSite=Strict` cookie (`Secure` unless on loopback); idle and absolute expiry; CSRF header on unsafe methods |
-| API tokens (`opk_…`) | hash | Expire in 1–365 days; at most 20 per user; cannot create tokens; shown once |
+| API tokens (`opk_…`) | hash | Expire in 1–365 days; at most 20 per user; cannot create tokens; shown once; end when the user's password changes or is reset (4.1) |
 | Enrollment tokens (`ope_…`) | BLAKE3 hash | 15 minutes, single use, one active per server |
-| Agent private keys | on the host only (`agent.key`, 0600) | The control plane stores public keys |
+| Agent private keys | on the host only (`agent.key`, 0600; the state directory 0700, or an owner-only ACL on Windows, 4.1) | The control plane stores public keys |
 | Control-plane job-signing key | `<data>/signing.key`, 0600 | **Back it up** ([backup-and-restore.md](backup-and-restore.md)); agents pin its public key |
 | Notification channel URLs (3.0) | ChaCha20-Poly1305 with `<data>/secrets.key` (0600), random nonce each | Shown only as `scheme://host/…`; admin-only; **back up `secrets.key`** or re-enter URLs after a restore ([ADR-011](adr/011-notifications-and-sealed-secrets.md)) |
 
@@ -113,7 +113,7 @@ Secrets are never logged and never returned after creation.
 - Managed servers open no ports. Agents connect out over HTTPS.
 - HTTP and TCP checks, on the control plane and on agents, refuse cloud metadata addresses (`169.254.0.0/16`,
   `100.100.100.200`, `192.0.0.192`, `fd00:ec2::/32`, in any IPv6 spelling). The guard runs where the connection is
-  made, so DNS rebinding cannot bypass it. Redirects are not followed. Agent-side network checks are off unless `[network_checks] enabled =
+  made, so DNS rebinding cannot bypass it. Redirects are not followed, and proxy variables are ignored (4.1). Agent-side network checks are off unless `[network_checks] enabled =
   true`, because an agent inside a private network could be used as a pivot.
 
 ## Group limits (3.0)
@@ -122,7 +122,8 @@ An admin can limit a viewer or operator to servers in chosen groups ([ADR-012](a
 Every server-bound query filters by the limit, and servers outside it answer 404, like servers that do not exist.
 A limited user can start a procedure only if every step's server is within the limit, and sees and decides only the
 approvals and runs they requested. Removing every group leaves the user with no server, never with all of them.
-Checks, incidents, resources, procedures and alert rules remain fleet-wide records.
+Checks, incidents, resources, procedures and alert rules remain fleet-wide records, but a limited user changes only
+resources on their servers, and sees only their servers' events in an incident's timeline (4.1).
 
 ## Agent key rotation (3.0)
 
@@ -145,7 +146,8 @@ server, enrollment and revocation events, policy and emergency-stop changes, che
 disruptive request (allowed or denied) and cancellations. Entries hold no passwords or tokens.
 
 Since 4.0 the log is a hash chain ([ADR-014](adr/014-audit-chain-and-backups.md)): `opspilot-server verify-audit`, `GET
-/audit/verify` or `opspilot audit-verify` names the first record changed, inserted or removed. The chain has no key, so
+/audit/verify`, `opspilot audit-verify` or **Verify now** on the Audit page (4.1) names the first record changed,
+inserted or removed, and checks an anchor noted earlier. Each verification is itself recorded (`audit_verify`). The chain has no key, so
 someone who can write `state.db` could rebuild it; the head the server prints at every start (keep the service log)
 and the one in each backup manifest show that.
 
@@ -154,6 +156,11 @@ and the one in each backup manifest show that.
 **Revoke agent** (typed confirmation) invalidates the agent's key at once. Its next request gets `401
 agent_revoked`, it exits with code 3, its queued jobs are cancelled and unused enrollment tokens are deleted. To bring
 the server back, enroll a new agent. The old key is never accepted again.
+
+## Users and processes on a host
+
+The control plane runs as `opspilot-server`, agents as `opspilot` (4.1; before, both were `opspilot`). An agent on
+the control plane's host therefore cannot read its data directory. Never run them as the same user, or as root.
 
 ## Known limits
 

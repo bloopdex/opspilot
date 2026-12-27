@@ -15,7 +15,8 @@ the fix is available.
 
 | Version | Supported |
 |---|---|
-| 1.x | yes |
+| 4.x (latest minor) | yes |
+| 1.x–3.x | no: upgrade ([docs/upgrading.md](docs/upgrading.md)); databases of every release upgrade automatically |
 
 ## Scope
 
@@ -25,7 +26,8 @@ In scope:
 - `opspilot-agent`, including its local policy enforcement;
 - the `opspilot` CLI;
 - the dashboard;
-- the container image, the packaging files and the release archives.
+- the container image, the packaging files (including `install-server.sh` and `install-agent.sh`) and the release
+  archives.
 
 Of particular interest:
 

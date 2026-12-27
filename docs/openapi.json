@@ -3692,7 +3692,7 @@
         "tags": [
           "System"
         ],
-        "summary": "4.0: recomputes the audit hash chain: `{intact, records, last_id, head, anchor, anchor_matches, broken_at, reason}`. Note `anchor` elsewhere and pass it later: a removal at the end, or a chain rebuilt after an edit, only shows there. One verification at a time (409)",
+        "summary": "4.0: recomputes the audit hash chain: `{intact, records, last_id, head, anchor, anchor_matches, anchor_status, broken_at, reason, verified_at}`. Note `anchor` elsewhere and pass it later: a removal at the end, or a chain rebuilt after an edit, only shows there. `anchor_status` (4.1): `matches`, `differs` (the record has another hash), `missing` (no such record any more) or null. One verification at a time (409). Each verification is recorded as `audit_verify` (4.1)",
         "x-opspilot-role": "admin",
         "parameters": [
           {
