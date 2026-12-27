@@ -339,6 +339,7 @@ async fn heartbeat(
 /// signed with the new key, it confirms the rotation (the agent restarts mid-rotation).
 async fn rotate(
     State(s): State<Shared>,
+    ClientIp(ip): ClientIp,
     method: Method,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
@@ -378,7 +379,7 @@ async fn rotate(
             action: "agent_key_rotated",
             target: Some(format!("server {}", a.server_name)),
             outcome: "ok",
-            ip: None,
+            ip: Some(&ip),
             detail: Some(format!("agent {}", a.agent_id)),
         },
     );

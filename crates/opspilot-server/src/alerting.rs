@@ -329,6 +329,26 @@ pub fn evaluate(db: &Connection, now: i64, link: Option<&str>) -> rusqlite::Resu
                             "UPDATE alerts SET incident_id = ?1 WHERE id = ?2",
                             params![id, alert],
                         )?;
+                        // An incident is at least as severe as any alert in it: a critical alert never hides in a
+                        // minor incident.
+                        let rank = "CASE ?1 WHEN 'critical' THEN 3 WHEN 'major' THEN 2 ELSE 1 END";
+                        let raised = db.execute(
+                            &format!(
+                                "UPDATE incidents SET severity = ?1 WHERE id = ?2
+                                 AND {rank} > CASE severity WHEN 'critical' THEN 3 WHEN 'major' THEN 2 ELSE 1 END"
+                            ),
+                            params![r.severity, id],
+                        )?;
+                        if raised > 0 {
+                            store::incident_event(
+                                db,
+                                id,
+                                None,
+                                "severity",
+                                &format!("severity raised to {} by alert #{alert}", r.severity),
+                                Some(alert),
+                            );
+                        }
                         store::incident_event(
                             db,
                             id,

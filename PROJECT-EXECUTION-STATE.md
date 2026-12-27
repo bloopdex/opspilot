@@ -6,7 +6,7 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 | Field | Value |
 |---|---|
 | Target version | 4.0.0 |
-| Current version | 2.0.0 (released); 3.0 in progress |
+| Current version | 2.0.0 (released); 3.0.0 complete locally, release in progress |
 | Lifecycle stage (SoT §15) | EVOLUTION (toward 3.0) |
 | Current phase | 3.0: notifications, maintenance windows, correlation, group scopes, key rotation, certificate expiry, reports |
 | Branch | `main` |
@@ -25,9 +25,9 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 | 3 | Remote Operations Engine | 1.0 | DONE: catalog, two-step authorization, signed jobs, at-most-once ledger, spool, lost-job detection, emergency stop |
 | 4 | Procedures and Automation | 2.0 | DONE: versioned procedures, recorded runs (restart-safe), dry run, approvals, automations (schedule, alert) with policy |
 | 5 | Incidents and Dependencies | 2.0 | DONE: incidents with timelines, resources, acyclic dependencies, impact before confirmation |
-| 6 | Advanced Monitoring (alerts, notifications, correlation) | 2.0 / 3.0 | 2.0 slice DONE (alert rules, dedup, history); notifications and correlation are 3.0 |
+| 6 | Advanced Monitoring (alerts, notifications, correlation) | 2.0 / 3.0 | DONE: alert rules (2.0); channels, maintenance, correlation, health propagation, certificate expiry, reports (3.0) |
 | 7 | Full Dashboard and CLI | 2.0 slice DONE | 2.0 pages (procedures, runs, approvals, incidents, alerts, resources, automations) and CLI commands |
-| 8 | Security and Reliability Hardening | 2.0 slice DONE | independent reviews of 1.0 and 2.0 (see below); continues each release |
+| 8 | Security and Reliability Hardening | 3.0 slice DONE | independent reviews of 1.0, 2.0 and 3.0 (see below); group scopes and key rotation (3.0); continues each release |
 | 9 | Performance, Packaging and Release | 1.0 slice DONE | packaging, CI, release workflow; performance baselines are 4.0 |
 
 ## Milestones
@@ -47,22 +47,32 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 |---|---|
 | `cargo test -p opspilot-core` | 15 passed |
 | `cargo test -p opspilot-agent` | 11 passed |
-| `cargo test -p opspilot-server` (in-process API suites 1.0 and 2.0) | 30 passed (2.0; 22 in 1.0) |
+| `cargo test -p opspilot-server` (in-process API suites 1.0, 2.0 and 3.0) | 46 passed (3.0; 30 in 2.0, 22 in 1.0) |
 | `cargo test -p opspilot-cli` | 2 passed |
-| `cargo test -p opspilot-e2e` (real server, agent and CLI processes, incl. a procedure run) | 1 passed (≈40 s) |
+| `cargo test -p opspilot-e2e` (real server, agent and CLI processes, incl. a procedure run) | 1 passed (≈48 s; 3.0 adds key rotation, maintenance, report) |
 | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
 | `cargo fmt --all --check` | clean |
 | `cargo deny check` | advisories, bans, licenses, sources ok |
 | `web`: eslint, tsc | clean |
-| `web`: vitest | 13 passed (3 files) |
+| `web`: vitest | 16 passed |
 | `web`: `npm audit --audit-level=high` | 0 vulnerabilities |
-| `web`: Playwright e2e (real server and agent, axe light and dark, incl. procedure run, alert → incident) | 1 passed (≈45 s) |
+| `web`: Playwright e2e (real server and agent, axe light and dark, incl. procedure run, alert → incident, 3.0 channels, maintenance, reports, key rotation) | 1 passed (≈1.2 min) |
 
 CI on GitHub runs the same Rust suites on ubuntu-24.04 and windows-2025 (identical counts), the web suites, and
 builds and smoke-tests the container (non-root, health check).
 
 **Not yet verified:** macOS builds, systemd units and `install-agent.sh` on a real host, service control through
 sudo or a real Windows service. No performance measurements exist yet (NFR-3/NFR-4 are 4.0 work).
+
+## Failures and fixes (3.0)
+
+- Reports missed records from the current second (`<` instead of `<=`).
+- Ending a maintenance window in the second it started broke `CHECK(ends > starts)` (500): a window not yet
+  started is deleted, a running one ends now.
+- Changing an alert rule resolved its alerts without notifying channels: "resolved" is queued before routing changes.
+- The e2e ran stale binaries ("unrecognized subcommand"): `cargo build --workspace` first.
+- Self-review: the agent dropped an unconfirmed key when the rotation response was lost; it now keeps it.
+- The 3.0 security review's eight findings: see Security findings.
 
 ## Failures and fixes (2.0)
 
@@ -86,7 +96,8 @@ Recorded in commit messages; notable ones:
 
 001 product position · 002 Rust single binaries · 003 SQLite state · 004 agent pull over HTTPS · 005 agent identity
 and signatures · 006 typed capabilities and agent policy · 007 dashboard stack · 008 metrics sampling
-· 009 procedures as recorded state machines · 010 resource graph and impact (`docs/adr/INDEX.md`).
+· 009 procedures as recorded state machines · 010 resource graph and impact · 011 notifications and sealed
+secrets · 012 group-scoped users · 013 agent key rotation (`docs/adr/INDEX.md`).
 
 ## Security findings
 
@@ -98,6 +109,11 @@ An independent review of 2.0 (2026-12-27) confirmed seven findings (two High, tw
 with tests (`authority_cannot_be_borrowed_or_doubled`, `runs_continue_after_a_restart`). Details:
 `docs/threat-model.md` § Security review (2.0). Plausible, documented as residual risks: emergency stop mid-run,
 server renames redirecting steps, alert pass under the database lock.
+
+An independent review of 3.0 (2026-12-27) confirmed eight findings (two High, two Medium, two Medium-low, two Low),
+all fixed with tests (`review_findings_stay_fixed`, `a_trickling_server_cannot_hold_the_probe` and others).
+Details: `docs/threat-model.md` § Security review (3.0); its hardening suggestions are applied or listed as
+residual risks.
 
 ## Assumptions and deviations
 
@@ -114,6 +130,5 @@ server renames redirecting steps, alert pass under the database lock.
 
 ## Next action
 
-3.0 (ROADMAP.md § 3.0), in progress locally (not committed yet): schema 3, notification channels with sealed URLs,
-maintenance windows, correlation through the dependency graph, wait-for-check steps, daily schedules and cooldown,
-group scopes (partly applied). Then key rotation, certificate expiry, reports, dashboard, CLI, docs, review, release.
+Commit and push the 3.0 work, wait for green CI, tag v3.0.0 and verify the release on GitHub; then Logseq pages
+and the SoT proposal; then 4.0 (ROADMAP.md § 4.0).

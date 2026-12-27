@@ -206,7 +206,7 @@ async fn overview(State(s): State<Shared>, a: Auth) -> ApiResult<Json<J>> {
         "checks": { "up": checks.0, "down": checks.1, "unknown": checks.2, "failing": down_checks },
         "executions": { "active": running, "recent_failures": failed, "last_24h": { "total": total24, "succeeded": ok24 } },
         "emergency_stop": controls::emergency_stop(&db)?,
-        "maintenance": super::notifications::active(&db)?,
+        "maintenance": super::notifications::active(&db, scope.as_deref())?,
     })))
 }
 
@@ -280,12 +280,17 @@ async fn put_policy(
     Body(r): Body<PolicyReq>,
 ) -> ApiResult<Json<J>> {
     a.require(Role::Admin)?;
-    let db = s.db();
+    let mut db = s.db();
     let class = |c: &str| {
         Class::parse(c).ok_or_else(|| ApiError::bad_request(format!("unknown class {c:?}")))
     };
+    // All or nothing: a refused part leaves the policy as it was, so nothing changes unaudited.
+    let tx = db.transaction()?;
     for (c, role) in &r.required_role {
-        controls::set_required_role(&db, class(c)?, *role).map_err(ApiError::bad_request)?;
+        controls::set_required_role(&tx, class(c)?, *role).map_err(ApiError::bad_request)?;
+    }
+    for (c, on) in &r.approval {
+        controls::set_approval_required(&tx, class(c)?, *on)?;
     }
     if let Some(v) = &r.min_agent_version {
         let v = v.trim();
@@ -294,14 +299,9 @@ async fn put_policy(
                 "min_agent_version is major.minor.patch, such as 3.0.0",
             ));
         }
+        store::set_meta(&tx, controls::MIN_AGENT_KEY, (!v.is_empty()).then_some(v))?;
     }
-    for (c, on) in &r.approval {
-        controls::set_approval_required(&db, class(c)?, *on)?;
-    }
-    if let Some(v) = &r.min_agent_version {
-        let v = v.trim();
-        store::set_meta(&db, controls::MIN_AGENT_KEY, (!v.is_empty()).then_some(v))?;
-    }
+    tx.commit()?;
     let p = policy_json(&db)?;
     audit(
         &db,

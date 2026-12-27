@@ -24,5 +24,5 @@ CA, breaks behind TLS-terminating proxies); per-agent asymmetric keys with appli
 **Consequences.** Works through any proxy; a leaked database does not let an attacker act as an agent (only public
 keys are stored). The control plane signing key is a file in the data directory (threat model: residual risk).
 
-**Revisit when** hardware-backed keys (TPM) are wanted on hosts, or key rotation needs to be automatic (v3 adds
-operator-triggered rotation).
+**Revisit when** hardware-backed keys (TPM) are wanted on hosts, or key rotation needs to be automatic (3.0 added
+administrator-triggered rotation, ADR-013).

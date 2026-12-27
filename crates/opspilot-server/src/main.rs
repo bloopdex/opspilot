@@ -163,6 +163,20 @@ fn serve(settings: config::Settings) -> ExitCode {
         Ok(v) => v,
         Err(e) => return fail(e),
     };
+    // A restore without secrets.key makes a new key, and channel URLs sealed with the old one cannot be read.
+    let unreadable: i64 = db
+        .prepare("SELECT url_sealed FROM channels")
+        .and_then(|mut q| {
+            q.query_map([], |r| r.get::<_, Vec<u8>>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map(|v| v.iter().filter(|b| sealer.open(b).is_none()).count() as i64)
+        .unwrap_or(0);
+    if unreadable > 0 {
+        eprintln!(
+            "opspilot-server: warning: {unreadable} notification channel URL(s) cannot be read with secrets.key; restore the key from the backup taken with state.db, or enter the URLs again"
+        );
+    }
     // Jobs whose deadline passed while the server was down end now, before agents reconnect.
     if let Ok(n) = engine::sweep_jobs(&db, store::now())
         && n > 0

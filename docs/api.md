@@ -38,7 +38,7 @@ The dashboard and the CLI use the same JSON API under `/api/v1`. Agents use a se
 | GET | `/auth/me` | any | `{user, csrf_token}` |
 | POST | `/auth/password` | any | `{current_password, new_password}`; ends other sessions |
 | GET, POST | `/users` | admin | create: `{username, role, password}` |
-| PATCH | `/users/{id}` | admin | `{role?, disabled?, unlock?}` |
+| PATCH | `/users/{id}` | admin | `{role?, disabled?, unlock?, groups?}`. `groups` (3.0): a list of group ids limits the user to servers in those groups (an empty list: no server); `null` lifts the limit. Admins are never limited |
 | POST | `/users/{id}/password` | admin | `{password}`; forces a change at next sign-in |
 | GET, POST | `/tokens` | any (session) | create: `{name, expires_in_days?}` → `{id, name, token, expires_at}` (token shown once) |
 | DELETE | `/tokens/{id}` | owner | |
@@ -56,6 +56,7 @@ The dashboard and the CLI use the same JSON API under `/api/v1`. Agents use a se
 | DELETE | `/servers/{id}` | admin | `{confirm: name}` |
 | POST | `/servers/{id}/enrollment` | admin | → `{token, expires_at, control_plane_url, command}` |
 | POST | `/servers/{id}/revoke` | admin | `{confirm: name}` |
+| POST | `/servers/{id}/rotate-key` | admin | 3.0: the agent replaces its key at its next heartbeat; 409 without an active agent. `agent.key_rotation_requested_at` and `agent.key_rotated_at` show progress |
 | GET | `/servers/{id}/metrics?range=1h\|6h\|24h\|7d\|30d` | viewer | `{bucket_secs, points: [{t, cpu, cpu_max, mem_pct, load1, net_rx, net_tx, disk_pct, …}]}` |
 
 ### Executions
@@ -105,7 +106,9 @@ user approves. Executions carry `run_id` and `incident_id`.
 | POST | `/approvals/{id}/approve`, `/approvals/{id}/reject` | the required role | `{note?}`. The requester cannot approve their own request; the requester or an approver can reject it. 409 when no longer pending or expired (1 h) |
 
 A step: `{name, server, action, params, when?: success|failure|always, retries?: 0–5, retry_delay_secs?: 1–3600,
-timeout_secs?: 10–3600}`. Saving checks every step against the action catalog and the servers. A run needs the role
+timeout_secs?: 10–3600}`, or since 3.0 a wait step `{name, wait_for_check, timeout_secs?, when?}` that waits until the
+named check is up (default 300 s) and fails after its timeout. Saving checks every step against the action catalog,
+the servers and the checks. A run needs the role
 of its highest class and, when a step is disruptive, `confirm` with the procedure's name.
 
 ### Automations (2.0)
@@ -113,22 +116,26 @@ of its highest class and, when a step is disruptive, `confirm` with the procedur
 | Method | Path | Role | Notes |
 |---|---|---|---|
 | GET | `/automations`, `/automations/{id}` | viewer | |
-| POST | `/automations` | admin | `{name, procedure_id, version?, trigger: schedule\|alert, interval_minutes? (5–10080), alert_rule_id?, allowed_classes?, max_runs_per_hour? (1–60, default 4), enabled?, confirm?}`; created disabled unless `enabled` is sent with `confirm: name` |
+| POST | `/automations` | admin | `{name, procedure_id, version?, trigger: schedule\|alert, interval_minutes? (5–10080), daily_at? ("HH:MM" UTC, 3.0), alert_rule_id?, allowed_classes?, max_runs_per_hour? (1–60, default 4), cooldown_minutes? (0–1440, 3.0), enabled?, confirm?}`; a schedule has exactly one of `interval_minutes` and `daily_at`; created disabled unless `enabled` is sent with `confirm: name` |
 | PUT | `/automations/{id}` | admin | any of the fields above and `enabled`; enabling needs `{confirm: name}` |
+
+Since 3.0, an automation is skipped (and `last_result` says why) during a maintenance window that blocks automation
+on any of its steps' servers, and for `cooldown_minutes` after one of its runs failed (`cooldown_until`, shown only
+while it lasts).
 | DELETE | `/automations/{id}` | admin | |
 
 ### Alerts, incidents and resources (2.0)
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
-| GET, POST | `/alert-rules` | viewer / operator | `{name, kind: metric\|check\|agent_offline, server_id?, metric?, op?, threshold?, for_secs?, check_id?, severity, open_incident?, enabled?}` |
-| PUT, DELETE | `/alert-rules/{id}` | operator | a change resolves the rule's firing alerts |
+| GET, POST | `/alert-rules` | viewer / operator | `{name, kind: metric\|check\|agent_offline, server_id?, metric?, op?, threshold?, for_secs?, check_id?, severity, open_incident?, enabled?, channels?}`; `channels` (3.0): up to 20 channel ids |
+| PUT, DELETE | `/alert-rules/{id}` | operator | a change resolves the rule's firing alerts (and tells their channels). PUT replaces `channels`: send the list every time |
 | GET | `/alerts?status=firing&rule_id=` | viewer | paged |
 | GET, POST | `/incidents?status=active` | viewer / operator | create: `{title, severity: minor\|major\|critical, summary?, resource_ids?}` |
 | GET | `/incidents/{id}` | viewer | adds `events` (timeline), `resources`, `alerts`, `executions`, `runs` |
 | POST | `/incidents/{id}/status` | operator | `{status: open\|acknowledged\|resolved}` |
 | POST | `/incidents/{id}/notes` | operator | `{message}` |
-| GET, POST | `/resources` | viewer / operator | `{name, kind: application\|database\|cache\|worker\|external\|service, server_id?, unit?, description?}`; list includes `depends_on` |
+| GET, POST | `/resources` | viewer / operator | `{name, kind: application\|database\|cache\|worker\|external\|service, server_id?, unit?, description?}`; list includes `depends_on` and since 3.0 `health: {status: healthy\|degraded\|down\|unknown, reason}` |
 | PUT, DELETE | `/resources/{id}` | operator | |
 | POST, DELETE | `/dependencies` | operator | `{resource_id, depends_on}`; a dependency that would make a cycle returns 422 |
 
@@ -136,7 +143,7 @@ of its highest class and, when a step is disruptive, `confirm` with the procedur
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
-| GET, POST | `/checks` | viewer / operator | `{name, kind: http\|tcp, target, expect_status?, body_contains?, interval_secs?, timeout_secs?, enabled?, server_id?}` |
+| GET, POST | `/checks` | viewer / operator | `{name, kind: http\|tcp, target, expect_status?, body_contains?, interval_secs?, timeout_secs?, enabled?, server_id?, cert_warn_days?}`; `cert_warn_days` (3.0, https:// targets, 1–365; 0 on PATCH turns it off): down when the certificate expires within that many days. Checks show `cert_expires_at` |
 | GET, PATCH | `/checks/{id}` | viewer / operator | |
 | DELETE | `/checks/{id}` | operator | `{confirm: name}` |
 | POST | `/checks/{id}/run` | operator | run at the next tick (202) |
@@ -146,11 +153,32 @@ of its highest class and, when a step is disruptive, `confirm` with the procedur
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
-| GET | `/overview` | viewer | server counts by status, attention reasons, checks, active and failed executions, emergency stop; since 2.0 `alerts`, `incidents`, `pending_approvals`, `running_runs` |
+| GET | `/overview` | viewer | server counts by status, attention reasons, checks, active and failed executions, emergency stop; since 2.0 `alerts`, `incidents`, `pending_approvals`, `running_runs`; since 3.0 `maintenance` (active windows) |
 | GET | `/audit?actor=&action=` | admin | paged |
 | GET | `/system/info` | viewer | version, protocol range, schema version, transport, uptime, emergency stop, control-plane public key |
-| GET, PUT | `/system/policy` | viewer / admin | `{"required_role": {"observe": "operator", "operate": "operator", "disruptive": "admin"}, "approval": {"observe": false, "operate": false, "disruptive": false}}` (`approval` since 2.0) |
+| GET, PUT | `/system/policy` | viewer / admin | `{"required_role": {"observe": "operator", "operate": "operator", "disruptive": "admin"}, "approval": {"observe": false, "operate": false, "disruptive": false}, "min_agent_version": null}` (`approval` since 2.0; `min_agent_version` since 3.0: `major.minor.patch`, `""` removes it. Older or unknown agents get `agent.outdated: true` and an overview attention reason; they keep working) |
 | POST | `/system/emergency-stop` | admin | `{enabled: bool, reason?}` |
+
+### Notifications, maintenance and reports (3.0)
+
+| Method | Path | Role | Notes |
+|---|---|---|---|
+| GET | `/channels` | viewer | `{id, name, kind, url_hint, min_severity, enabled, rules, last_sent_at, failed_last_day}`. The URL itself is never returned |
+| POST | `/channels` | admin | `{name, kind: webhook\|slack\|discord\|ntfy, url, min_severity?: minor\|major\|critical, enabled?}`; `url` is http(s) with a host, at most 2000 characters, stored encrypted |
+| PUT, DELETE | `/channels/{id}` | admin | PUT: `{url?, min_severity?, enabled?}` (name and kind are fixed) |
+| POST | `/channels/{id}/test` | admin | queues a test message (202); at most 10 a minute |
+| GET | `/notifications` | operator | the last 100 deliveries: `{id, channel, alert_id, event: firing\|resolved\|test, status: pending\|sent\|failed, attempts, error, created_at, sent_at}` |
+| GET, POST | `/maintenance` | viewer / operator | create: `{name, server_id? \| group_id? (neither: everything), starts_at? (Unix seconds, default now, ≤ 90 days ahead), duration_minutes (5–10080), block_automation? (default true), reason?}` → 201 `{id}`. List: windows not ended more than 7 days ago, with `state: scheduled\|active\|ended` |
+| DELETE | `/maintenance/{id}` | operator | ends an active window now, removes a scheduled one |
+| GET | `/reports?days=1–30&format=json\|csv` | viewer | availability per check, executions by status and class, runs by status, incidents opened and resolved with mean times to acknowledge and resolve (`mtta_secs`, `mttr_secs`). CSV: `section,item,metric,value`, every field quoted, a leading `= + - @` prefixed with `'` |
+
+Webhook channels receive the JSON payload `{event, alert, rule, subject, severity, message, value, incident, at,
+link}`; Slack gets `{text}`, Discord `{content}` with mentions disabled, ntfy a text body with `Title`, `Priority` and
+`Tags` headers.
+
+Users limited to server groups (3.0) get 404 for servers outside their groups and everything bound to them
+(executions, metrics, impact), and lists, counts, the overview and reports leave them out. Checks, incidents,
+resources, procedures and alert rules are fleet-wide records and stay visible.
 
 ## Compatibility
 

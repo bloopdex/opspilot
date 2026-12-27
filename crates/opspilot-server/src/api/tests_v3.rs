@@ -189,12 +189,24 @@ fn notifications_reach_channels_and_maintenance_quiets_alerts() {
         json!({"name": "dead", "kind": "slack", "url": format!("http://127.0.0.1:{port}/x")}),
     );
     c.post(&format!("/api/v1/channels/{}/test", ch2["id"]), json!({}));
+    c.post(&format!("/api/v1/channels/{}/test", ch2["id"]), json!({}));
     notify::tick(&srv.state).unwrap();
+    // The second message for the same dead channel waits for the next pass instead of another timeout.
+    let untried: i64 = srv
+        .state
+        .db()
+        .query_row(
+            "SELECT count(*) FROM notifications WHERE channel_id = ?1 AND attempts = 0",
+            [ch2["id"].as_i64().unwrap()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(untried, 1);
     let (st, attempts, err): (String, i64, Option<String>) = srv
         .state
         .db()
         .query_row(
-            "SELECT status, attempts, last_error FROM notifications WHERE channel_id = ?1",
+            "SELECT status, attempts, last_error FROM notifications WHERE channel_id = ?1 AND attempts > 0",
             [ch2["id"].as_i64().unwrap()],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
@@ -233,6 +245,52 @@ fn alerts_on_shared_resources_join_one_incident() {
     assert_eq!(incidents[0], incidents[1], "{alerts}");
     let (_, i) = c.get(&format!("/api/v1/incidents/{}", incidents[0]));
     assert!(i.to_string().contains("correlated: it affects api"), "{i}");
+    // Health: the simulated agent reports app.service failed, so api is down and what depends on it is degraded.
+    let (_, shop) = c.post(
+        "/api/v1/resources",
+        json!({"name": "shop", "kind": "external"}),
+    );
+    let (_, edge) = c.post(
+        "/api/v1/resources",
+        json!({"name": "edge", "kind": "external"}),
+    );
+    let api_id = c.get("/api/v1/resources").1["items"][0]["id"].clone();
+    c.post(
+        "/api/v1/dependencies",
+        json!({"resource_id": shop["id"], "depends_on": api_id}),
+    );
+    c.post(
+        "/api/v1/dependencies",
+        json!({"resource_id": edge["id"], "depends_on": shop["id"]}),
+    );
+    let (_, rs) = c.get("/api/v1/resources");
+    let health = |name: &str| {
+        let r = rs["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == name)
+            .unwrap();
+        (
+            r["health"]["status"].as_str().unwrap().to_string(),
+            r["health"]["reason"].as_str().unwrap().to_string(),
+        )
+    };
+    assert_eq!(
+        health("api"),
+        ("down".into(), "app.service failed on app-1".into())
+    );
+    assert_eq!(
+        health("shop"),
+        ("degraded".into(), "depends on api, which is down".into())
+    );
+    assert_eq!(
+        health("edge"),
+        (
+            "degraded".into(),
+            "depends on shop, which is degraded".into()
+        )
+    );
 }
 
 #[test]
@@ -545,5 +603,200 @@ fn old_agents_are_flagged_and_reports_export() {
     assert!(
         csv.contains("\"availability\",\"web\",\"samples\",\"0\""),
         "{csv}"
+    );
+}
+
+/// The 3.0 security review's findings, each as a behaviour.
+#[test]
+fn review_findings_stay_fixed() {
+    let srv = start();
+    let mut c = admin(&srv);
+    let (app, _a) = enrolled(&srv, &mut c, "app-1");
+    let (db1, _b) = enrolled(&srv, &mut c, "db-1");
+    let (_, ga) = c.post("/api/v1/groups", json!({"name": "apps"}));
+    c.call(
+        "PATCH",
+        &format!("/api/v1/servers/{app}"),
+        Some(json!({"group_id": ga["id"]})),
+    );
+    let (uid, mut op) = user(&srv, &mut c, "op", "operator");
+    let (_, mut op2) = user(&srv, &mut c, "op2", "operator");
+    c.call(
+        "PATCH",
+        &format!("/api/v1/users/{uid}"),
+        Some(json!({"groups": [ga["id"]]})),
+    );
+
+    // Maintenance: no fleet-wide window and no automation blocking without the admin role; scope applies; only the
+    // creator or an admin ends a window.
+    let window = |c: &mut Client, body: Value| c.post("/api/v1/maintenance", body);
+    assert_eq!(
+        window(&mut op2, json!({"name": "all", "duration_minutes": 60})).0,
+        403
+    );
+    assert_eq!(
+        window(
+            &mut op2,
+            json!({"name": "b", "server_id": db1, "duration_minutes": 60, "block_automation": true})
+        )
+        .0,
+        403
+    );
+    assert_eq!(
+        window(
+            &mut op,
+            json!({"name": "x", "server_id": db1, "duration_minutes": 60})
+        )
+        .0,
+        404
+    );
+    assert_eq!(
+        window(
+            &mut op,
+            json!({"name": "x", "group_id": 999, "duration_minutes": 60})
+        )
+        .0,
+        404
+    );
+    let (s, w) = window(
+        &mut op,
+        json!({"name": "mine", "server_id": app, "duration_minutes": 60}),
+    );
+    assert_eq!(s, 201, "{w}");
+    let (_, theirs) = window(
+        &mut op2,
+        json!({"name": "theirs", "server_id": db1, "duration_minutes": 60}),
+    );
+    assert_eq!(
+        op.call(
+            "DELETE",
+            &format!("/api/v1/maintenance/{}", theirs["id"]),
+            None
+        )
+        .0,
+        403
+    );
+    let (_, list) = op.get("/api/v1/maintenance");
+    let names: Vec<&str> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["mine"],
+        "a limited user sees only windows on their servers"
+    );
+    assert_eq!(
+        op.call("DELETE", &format!("/api/v1/maintenance/{}", w["id"]), None)
+            .0,
+        204
+    );
+    let (s, adm) = window(&mut c, json!({"name": "freeze", "duration_minutes": 5}));
+    assert_eq!(s, 201);
+    let blocks: bool = srv
+        .state
+        .db()
+        .query_row(
+            "SELECT block_automation FROM maintenance WHERE id = ?1",
+            [adm["id"].as_i64().unwrap()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(blocks, "an admin's window blocks automations by default");
+
+    // Alert rules: a limited user manages only rules on their servers, and does not see the others.
+    let rule = |server: Value| json!({"name": "r", "kind": "metric", "metric": "cpu", "op": ">", "threshold": 99, "severity": "minor", "server_id": server});
+    assert_eq!(op.post("/api/v1/alert-rules", rule(json!(db1))).0, 404);
+    assert_eq!(op.post("/api/v1/alert-rules", rule(Value::Null)).0, 403);
+    let (_, other) = c.post("/api/v1/alert-rules", json!({"name": "db-cpu", "kind": "metric", "metric": "cpu", "op": ">", "threshold": 99, "severity": "minor", "server_id": db1}));
+    assert_eq!(
+        op.call(
+            "DELETE",
+            &format!("/api/v1/alert-rules/{}", other["id"]),
+            None
+        )
+        .0,
+        404
+    );
+    assert!(
+        op.get("/api/v1/alert-rules").1["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(op.post("/api/v1/alert-rules", rule(json!(app))).0, 201);
+
+    // Correlation raises the incident's severity; a limited user sees only their servers' alerts in it.
+    let (_, api) = c.post(
+        "/api/v1/resources",
+        json!({"name": "api", "kind": "application", "server_id": app}),
+    );
+    let (_, dbr) = c.post(
+        "/api/v1/resources",
+        json!({"name": "db", "kind": "database", "server_id": db1}),
+    );
+    c.post(
+        "/api/v1/dependencies",
+        json!({"resource_id": api["id"], "depends_on": dbr["id"]}),
+    );
+    let (_, inc) = c.post(
+        "/api/v1/incidents",
+        json!({"title": "slow", "severity": "minor", "resource_ids": [api["id"]]}),
+    );
+    // End the windows above (they would quiet the alert); the simulated agent reports 12.5 % CPU.
+    for w in [&theirs, &adm] {
+        assert_eq!(
+            c.call("DELETE", &format!("/api/v1/maintenance/{}", w["id"]), None)
+                .0,
+            204
+        );
+    }
+    let (_, ch) = c.post(
+        "/api/v1/channels",
+        json!({"name": "hook", "kind": "webhook", "url": "http://127.0.0.1:9/h"}),
+    );
+    let (st, v) = c.post("/api/v1/alert-rules", json!({"name": "db-cpu-hot", "kind": "metric", "metric": "cpu", "op": ">", "threshold": 10, "server_id": db1, "severity": "critical", "open_incident": true, "channels": [ch["id"]]}));
+    assert_eq!(st, 201, "{v}");
+    assert_eq!(alerting::tick(&srv.state).unwrap(), 1);
+    // The notification about db-1 is in the log, but not for a user limited to app-1; viewers see no channels.
+    assert_eq!(
+        c.get("/api/v1/notifications").1["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        op.get("/api/v1/notifications").1["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let (_, mut viewer) = user(&srv, &mut c, "v", "viewer");
+    assert_eq!(viewer.get("/api/v1/channels").0, 403);
+    let (_, i) = c.get(&format!("/api/v1/incidents/{}", inc["id"]));
+    assert_eq!(i["severity"], "critical", "{i}");
+    assert!(
+        i["timeline"]
+            .to_string()
+            .contains("severity raised to critical"),
+        "{i}"
+    );
+    assert_eq!(i["alerts"].as_array().unwrap().len(), 1);
+    let (_, i) = op.get(&format!("/api/v1/incidents/{}", inc["id"]));
+    assert!(i["alerts"].as_array().unwrap().is_empty(), "{i}");
+
+    // A refused policy change leaves nothing half-applied.
+    let (s, _) = c.call(
+        "PUT",
+        "/api/v1/system/policy",
+        Some(json!({"required_role": {"observe": "admin"}, "min_agent_version": "x"})),
+    );
+    assert_eq!(s, 400);
+    assert_eq!(
+        c.get("/api/v1/system/policy").1["required_role"]["observe"],
+        "operator"
     );
 }

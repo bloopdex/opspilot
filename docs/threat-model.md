@@ -37,9 +37,9 @@ marked **(untested)**.
 | T2 | **Compromised agent** attacks the control plane or other hosts | Each agent has its own key; it can only read jobs addressed to it and post results for its own jobs; results are size-limited and rendered as text (no HTML); revocation is immediate. An agent cannot address another server. |
 | T3 | **Stolen operator credentials** | Argon2id hashes, lockout after 5 failures, rate limits, session idle/absolute expiry, API tokens hashed with expiry and revocation, disruptive actions can require a second person's approval. |
 | T4 | **Unauthorized operator** (insufficient role) | Server-side role check on every request; actions classified observe/operate/disruptive with minimum roles; policy evaluated on the server at request time and again at dispatch. |
-| T5 | **Malicious automation definition** | Automation runs only with an explicit policy that names allowed action classes; disruptive automation is off by default; rate limits and cooldowns per trigger; every automated execution is attributed to its policy. (v2) |
+| T5 | **Malicious automation definition** | Automation runs only with an explicit policy that names allowed action classes; disruptive automation is off by default; rate limits and cooldowns per trigger; every automated execution is attributed to its policy. (v2) A maintenance window that blocks automations, or covers every server, needs an administrator; only its creator or an administrator ends it. (3.0) |
 | T6 | **Replay of operational requests** | Agent requests carry timestamp + nonce, signed; the server rejects stale timestamps (±300 s) and reused nonces. Jobs carry a unique id and an expiry, signed by the control plane; the agent records executed job ids and refuses repeats and expired jobs. |
-| T7 | **Agent impersonation** | Enrollment needs a one-time, 15-minute, hashed token bound to one server record; the agent's private key never leaves the host; every request is signed. Re-enrollment replaces the key and is audited. |
+| T7 | **Agent impersonation** | Enrollment needs a one-time, 15-minute, hashed token bound to one server record; the agent's private key never leaves the host; every request is signed. Re-enrollment replaces the key and is audited. An administrator can rotate an agent's key: the agent proves the new key with the current one, and the change is audited with its address (3.0). |
 | T8 | **Network interception** | TLS required off loopback (startup refuses plain HTTP on a public address); signatures protect integrity even behind a TLS-terminating proxy; agent can pin a CA file. |
 | T9 | **Malicious procedure / action parameters** | Parameters are typed and validated against per-action schemas (unit names, log source names, integer ranges); `command.run` uses argv arrays from the agent's policy with per-parameter regexes; no string is ever passed to a shell. |
 | T10 | **Privilege escalation** inside OpsPilot | Role changes are admin-only and audited; the last admin cannot be demoted or disabled; approvals cannot be granted by the requester. |
@@ -86,6 +86,43 @@ marked **(untested)**.
   stop if that matters.
 - The alert pass holds the database lock while it evaluates all rules (at most 500); a very large fleet with many
   fleet-wide rules slows the API during the pass. Lists of procedures, automations, rules and resources are not paged.
+
+- Key rotation is not a remedy for a stolen agent key: whoever holds the current key sees the rotation request too
+  and can answer it first (the real agent is then cut off, which shows). For a suspected leak, revoke and re-enroll.
+- Group limits are checked when a run starts and on every read, but a run already going is not stopped when a user's
+  groups change. Procedure steps show the names of servers outside the user's groups.
+- A maintenance window that blocks automations stops new automation runs; steps of a run already going continue.
+- Sealed channel URLs are not bound to their channel: someone who can write `state.db` can swap two channels' URLs.
+  They can do more than that already.
+- Notifications are delivered at least once: a crash between sending and recording repeats one.
+- A 2.x agent ignores a rotation request, which then stays pending (the dashboard shows "Key rotation pending")
+  until the agent is upgraded or re-enrolled.
+- A missing `secrets.key` is replaced at start; the server then warns on every start that channel URLs cannot be
+  read, until the key is restored or the URLs are entered again.
+
+## Security review (3.0)
+
+An independent review (2026-12-27) of the 3.0 code (notification channels, maintenance windows, correlation, group
+limits, key rotation, certificate checks, reports) confirmed that channel URLs never leave the server, that the
+main endpoints apply group limits, that rotation needs the current key and an administrator's request, that the
+certificate parser has no panic path and that CSV exports neutralise formulas. It confirmed these issues, all fixed
+before 3.0.0, with tests (`review_findings_stay_fixed`, `a_trickling_server_cannot_hold_the_probe`,
+`notifications_reach_channels_and_maintenance_quiets_alerts`, `each_kind_gets_its_own_format`):
+
+| # | Severity | Issue | Fix |
+|---|---|---|---|
+| 1 | High | Maintenance windows ignored group limits; any operator could put the whole fleet in maintenance, block an admin's automations, or end an admin's window mid-change | Fleet-wide windows and `block_automation` need an administrator; a limited user names a server or group of theirs; only the creator or an administrator ends a window; lists are filtered |
+| 2 | High | The TLS expiry probe had no overall deadline: a server sending its certificate a byte at a time could hold a worker for days (and, with many checks, the blocking pool) | Every read and write gets only the time left before one deadline; at most 1000 checks |
+| 3 | Medium | An agent dropped its unconfirmed new key on any refusal (a clock-skew 401 at boot), and could be locked out if the server had stored it | The new key is dropped only when the server says the signature is wrong |
+| 4 | Medium | Alert rules ignored group limits | A limited user creates, changes and deletes only rules on their servers, and sees only those |
+| 5 | Medium-low | Incident details listed alerts and executions from servers outside the user's groups | Both lists are filtered |
+| 6 | Medium-low | Correlation could file a critical alert under a minor incident | Joining raises the incident's severity, noted in its timeline |
+| 7 | Low | A policy change could be half-saved, without an audit entry, when a later field was refused | One transaction |
+| 8 | Low | One unreachable channel (10 s timeout each) delayed every notification in a pass | A channel that fails is skipped for the rest of the pass |
+
+Hardening from the same review: the rotation audit entry records the agent's address; `GET /channels` needs the
+operator role; the notification log is filtered by group; Slack text is escaped; the server warns at start when
+channel URLs cannot be read with `secrets.key`.
 
 ## Security review (2.0)
 

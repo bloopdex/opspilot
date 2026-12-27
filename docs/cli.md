@@ -25,6 +25,7 @@ stores the URL and token in the config file ([configuration.md](configuration.md
 | `opspilot servers add <name> [--description …] [--label k=v]` | Register a server (admin) |
 | `opspilot servers enroll <server>` | Print a one-time agent enrollment command (admin) |
 | `opspilot servers revoke <server> --confirm <name>` | Revoke the server's agent (admin) |
+| `opspilot servers rotate-key <server>` | Ask the server's agent to replace its key at its next heartbeat (admin, 3.0) |
 | `opspilot actions` | The action catalog with classes and parameters |
 | `opspilot exec <server> <action> [key=value …] [args.<name>=value …]` | Request an action and wait for the result |
 | `opspilot executions list [--server …] [--status …]` | Recent executions |
@@ -41,6 +42,13 @@ stores the URL and token in the config file ([configuration.md](configuration.md
 | `opspilot incidents list [--all] \| show <id>` | Incidents and their timelines |
 | `opspilot incidents open <title> [--severity …] [--summary …] \| note <id> <text> \| ack \| resolve \| reopen <id>` | Work an incident |
 | `opspilot alerts [--all]` | Firing alerts, or the history |
+| `opspilot maintenance list` | Current, scheduled and recently ended maintenance windows (3.0) |
+| `opspilot maintenance start <name> [--server <server>] [--minutes N] [--block-automation] [--reason …]` | Start a window now on one server, or on everything (operator on their servers; a fleet-wide window and `--block-automation` need an administrator, whose windows block automations by default; 3.0) |
+| `opspilot maintenance end <id>` | End a window now (operator, 3.0) |
+| `opspilot report [--days 1–30]` | Availability, executions, runs and incident response times (3.0); `--json` for the full report |
+
+Notification channels are managed in the dashboard (**Channels**) or the API: their URLs are secrets and are kept off
+command lines and shell history.
 
 `<server>` is a name or an id. Run `opspilot <command> --help` for every option.
 

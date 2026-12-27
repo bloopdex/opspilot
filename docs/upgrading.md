@@ -40,6 +40,24 @@ previous agents.
 
 ## Version notes
 
+### 3.0.0
+
+- **Schema 2 → 3, automatic.** New tables for notification channels, deliveries, maintenance windows and user
+  groups; new columns on users (`scoped`), checks (`cert_warn_days`, `cert_expires_at`), servers (key rotation) and
+  automations (`daily_at`, `cooldown_minutes`, `cooldown_until`). Existing data is kept: users stay unlimited, checks
+  keep working without a certificate warning, automations keep their intervals. Back up first: a 3.0 database cannot be
+  opened by 2.0.
+- **A new secret file, `secrets.key`**, is created in the data directory at the first 3.0 start. It encrypts
+  notification channel URLs. Back it up with the database and the signing key; without it, restored channels cannot
+  send (re-enter their URLs).
+- **API v1 and agent protocol 1 are unchanged** except for additions. 2.0 and 1.0 agents keep working; they cannot
+  rotate their keys until upgraded (a rotation request to an old agent simply stays pending; cancel it by revoking or
+  leave it). Upgrade agents to use key rotation.
+- **One behaviour change for API clients:** `PUT /alert-rules/{id}` replaces the rule's `channels` with the list sent
+  (empty when left out). Clients that edit rules should send `channels` back.
+- Nothing new is sent or blocked after the upgrade: there are no channels, maintenance windows or group limits until
+  someone creates them.
+
 ### 2.0.0
 
 - **Schema 1 → 2, automatic.** New tables for procedures, runs, approvals, automations, alert rules, alerts,

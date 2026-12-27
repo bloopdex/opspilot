@@ -83,7 +83,8 @@ fn load_channel(db: &Connection, id: i64) -> ApiResult<J> {
     .ok_or_else(|| ApiError::not_found("channel"))
 }
 
-async fn list_channels(State(s): State<Shared>, _a: Auth) -> ApiResult<Json<J>> {
+async fn list_channels(State(s): State<Shared>, a: Auth) -> ApiResult<Json<J>> {
+    a.require(Role::Operator)?;
     let db = s.db();
     let items: Vec<J> = db
         .prepare(&format!(
@@ -237,12 +238,17 @@ async fn test_channel(
 async fn list_notifications(State(s): State<Shared>, a: Auth) -> ApiResult<Json<J>> {
     a.require(Role::Operator)?;
     let db = s.db();
+    // A group-limited user sees only notifications about alerts on their servers.
+    let scope = a.scope(&db)?;
     let items: Vec<J> = db
-        .prepare(
+        .prepare(&format!(
             "SELECT n.id, c.name, n.alert_id, n.event, n.status, n.attempts, n.last_error, n.created_at, n.sent_at
-             FROM notifications n JOIN channels c ON c.id = n.channel_id ORDER BY n.id DESC LIMIT 100",
-        )?
-        .query_map([], |r| {
+             FROM notifications n JOIN channels c ON c.id = n.channel_id
+             WHERE ?1 IS NULL OR n.alert_id IN (SELECT al.id FROM alerts al WHERE {})
+             ORDER BY n.id DESC LIMIT 100",
+            super::server_in_scope("al.server_id", 1)
+        ))?
+        .query_map([scope], |r| {
             Ok(json!({
                 "id": r.get::<_, i64>(0)?, "channel": r.get::<_, String>(1)?, "alert_id": r.get::<_, Option<i64>>(2)?,
                 "event": r.get::<_, String>(3)?, "status": r.get::<_, String>(4)?, "attempts": r.get::<_, i64>(5)?,
@@ -265,27 +271,35 @@ struct MaintenanceReq {
     starts_at: Option<i64>,
     /// Minutes from the start, 5 minutes to 7 days.
     duration_minutes: i64,
-    #[serde(default = "yes")]
-    block_automation: bool,
+    /// Default: true for an administrator. Only administrators may block automations (they own them).
+    block_automation: Option<bool>,
     #[serde(default)]
     reason: String,
 }
 
-fn yes() -> bool {
-    true
+/// Windows a group-limited user sees: fleet-wide ones (they cover the user's servers too) and those on their servers
+/// or groups. `?n` is the scope.
+fn window_in_scope(n: usize) -> String {
+    format!(
+        "(?{n} IS NULL OR (m.server_id IS NULL AND m.group_id IS NULL) OR m.group_id IN (SELECT value FROM json_each(?{n}))
+          OR {})",
+        super::server_in_scope("m.server_id", n)
+    )
 }
 
-async fn list_maintenance(State(s): State<Shared>, _a: Auth) -> ApiResult<Json<J>> {
+async fn list_maintenance(State(s): State<Shared>, a: Auth) -> ApiResult<Json<J>> {
     let db = s.db();
     let now = store::now();
+    let scope = a.scope(&db)?;
     let items: Vec<J> = db
-        .prepare(
+        .prepare(&format!(
             "SELECT m.id, m.name, m.server_id, s.name, m.group_id, g.name, m.starts_at, m.ends_at, m.block_automation,
                     m.reason, m.created_by
              FROM maintenance m LEFT JOIN servers s ON s.id = m.server_id LEFT JOIN groups g ON g.id = m.group_id
-             WHERE m.ends_at > ?1 - 7 * 86400 ORDER BY m.starts_at DESC LIMIT 200",
-        )?
-        .query_map([now], |r| {
+             WHERE m.ends_at > ?1 - 7 * 86400 AND {} ORDER BY m.starts_at DESC LIMIT 200",
+            window_in_scope(2)
+        ))?
+        .query_map(params![now, scope], |r| {
             let (start, end): (i64, i64) = (r.get(6)?, r.get(7)?);
             Ok(json!({
                 "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?,
@@ -327,7 +341,30 @@ async fn create_maintenance(
             "starts_at is between now and 90 days ahead",
         ));
     }
+    // Holding alerts back on every server, or stopping the administrators' automations, is an administrator's call.
+    let admin = a.role >= Role::Admin;
+    if !admin && r.server_id.is_none() && r.group_id.is_none() {
+        return Err(ApiError::forbidden(
+            "only an administrator can put every server in maintenance",
+        ));
+    }
+    let block = r.block_automation.unwrap_or(admin);
+    if block && !admin {
+        return Err(ApiError::forbidden(
+            "only an administrator can block automations; leave block_automation off",
+        ));
+    }
     let db = s.db();
+    if let Some(id) = r.server_id {
+        a.see_server(&db, id)?;
+    }
+    if let (Some(g), Some(scope)) = (r.group_id, a.scope(&db)?)
+        && !serde_json::from_str::<Vec<i64>>(&scope)
+            .unwrap_or_default()
+            .contains(&g)
+    {
+        return Err(ApiError::not_found("group"));
+    }
     for (table, id) in [("servers", r.server_id), ("groups", r.group_id)] {
         if let Some(id) = id
             && !db.query_row(
@@ -346,7 +383,7 @@ async fn create_maintenance(
         "INSERT INTO maintenance (name, server_id, group_id, starts_at, ends_at, block_automation, reason, created_by, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
-            name, r.server_id, r.group_id, start, start + r.duration_minutes * 60, r.block_automation,
+            name, r.server_id, r.group_id, start, start + r.duration_minutes * 60, block,
             r.reason.chars().take(1000).collect::<String>(), a.username, now
         ],
     )?;
@@ -365,11 +402,7 @@ async fn create_maintenance(
             },
             iso(start),
             r.duration_minutes,
-            if r.block_automation {
-                "blocked"
-            } else {
-                "allowed"
-            }
+            if block { "blocked" } else { "allowed" }
         )),
     );
     Ok((StatusCode::CREATED, Json(json!({"id": id}))))
@@ -385,12 +418,20 @@ async fn end_maintenance(
     a.require(Role::Operator)?;
     let db = s.db();
     let now = store::now();
-    let name: String = db
-        .query_row("SELECT name FROM maintenance WHERE id = ?1", [id], |r| {
-            r.get(0)
-        })
+    let (name, owner): (String, String) = db
+        .query_row(
+            "SELECT name, created_by FROM maintenance WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()?
         .ok_or_else(|| ApiError::not_found("maintenance window"))?;
+    // Ending someone else's window could let their automations run mid-change.
+    if a.role < Role::Admin && owner != a.username {
+        return Err(ApiError::forbidden(
+            "only its creator or an administrator can end this window",
+        ));
+    }
     db.execute(
         "DELETE FROM maintenance WHERE id = ?1 AND starts_at >= ?2",
         params![id, now],
@@ -409,15 +450,16 @@ async fn end_maintenance(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// For the overview and server pages: windows active now.
-pub fn active(db: &Connection) -> rusqlite::Result<Vec<J>> {
+/// For the overview: windows active now, within the user's scope.
+pub fn active(db: &Connection, scope: Option<&str>) -> rusqlite::Result<Vec<J>> {
     let now = store::now();
-    db.prepare_cached(
+    db.prepare(&format!(
         "SELECT m.id, m.name, s.name, g.name, m.ends_at, m.block_automation FROM maintenance m
          LEFT JOIN servers s ON s.id = m.server_id LEFT JOIN groups g ON g.id = m.group_id
-         WHERE m.starts_at <= ?1 AND m.ends_at > ?1 ORDER BY m.ends_at",
-    )?
-    .query_map([now], |r| {
+         WHERE m.starts_at <= ?1 AND m.ends_at > ?1 AND {} ORDER BY m.ends_at",
+        window_in_scope(2)
+    ))?
+    .query_map(params![now, scope], |r| {
         let server: Option<String> = r.get(2)?;
         let group: Option<String> = r.get(3)?;
         Ok(json!({

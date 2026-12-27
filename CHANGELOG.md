@@ -6,6 +6,51 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+## 3.0.0 — 2026-12-27
+
+Notifications, maintenance windows, correlation, group limits and agent key rotation, on the same safety model.
+
+### Added
+
+- **Notification channels** (admin): generic webhook, Slack, Discord and ntfy. Alert rules choose their channels;
+  each channel has a minimum severity. Messages on firing and resolution (also when a rule change resolves an
+  alert), queued in the alert's transaction, delivered every 5 s with retries (30 s to 4 min, 5 attempts), a test
+  button and a delivery log. URLs are encrypted at rest (`secrets.key`) and shown only as `scheme://host/…`.
+- **Maintenance windows** (operator): a server, a group or everything, now or later, 5 minutes to 7 days. New alerts
+  are held back; automations touching a covered server are skipped unless the window allows them. Overview banner,
+  `opspilot maintenance list|start|end`.
+- **Correlation and health**: an alert joins an unresolved incident that shares affected resources. Resources show
+  health (healthy, degraded, down, unknown), propagated along dependencies.
+- **Group limits** (FR-5): an admin can limit a viewer or operator to server groups, for reading and execution.
+  Out-of-scope servers answer 404; lists, the overview and reports leave them out.
+- **Agent key rotation** (admin): the agent generates a new key at its next heartbeat and registers it with a request
+  signed by its current key. `opspilot servers rotate-key`.
+- **Minimum agent version**: older or unknown agents are flagged on the overview and the servers page.
+- **Certificate expiry** on HTTPS checks: down when the certificate expires within `cert_warn_days`.
+- **Reports**: availability per check, executions by outcome and class, runs, incidents with mean time to acknowledge
+  and resolve, over 1–30 days; JSON, CSV and `opspilot report`.
+- **Procedures and automation** (moved from 2.0): wait-for-check steps, daily schedules at a UTC time, a cooldown
+  after a failed automated run.
+- **Dashboard**: Channels, Maintenance and Reports pages; group limits on Users; minimum agent version in Settings;
+  key rotation and the outdated badge on servers; certificate warnings on checks; health on resources.
+
+### Changed
+
+- `PUT /alert-rules/{id}` replaces the rule's channels with the list sent.
+- The agent keeps an unconfirmed new key and switches to it if its current key is refused.
+- Database schema 3 (automatic migration from 2). API v1 and agent protocol 1 are unchanged except for additions.
+- `opspilot maintenance start` takes `--block-automation` (administrators) instead of `--allow-automation`.
+- `GET /channels` needs the operator role; the notification log shows a group-limited user only their servers.
+
+### Security
+
+- An independent review of 3.0 found two high, two medium, two medium-low and two low issues, all fixed with tests before release:
+  maintenance windows ignored group limits and let any operator block or unblock automations; the TLS expiry probe
+  had no overall deadline; an interrupted key rotation could lock an agent out; alert rules and incident details
+  ignored group limits; correlation could file a critical alert under a minor incident; a refused policy change
+  could be half-saved without an audit entry; one dead channel delayed every notification. Details:
+  [docs/threat-model.md](docs/threat-model.md#security-review-30).
+
 ## 2.0.0 — 2026-12-27
 
 Procedures, approvals, automation, alerts, incidents and dependencies, on the same safety model.

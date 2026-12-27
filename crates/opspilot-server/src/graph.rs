@@ -73,6 +73,94 @@ pub fn impact(db: &Connection, server_id: i64, unit: Option<&str>) -> rusqlite::
         .collect())
 }
 
+/// Each resource's health (FR-53, 3.0): its own, from its server's agent, its unit's state and the alerts firing on its
+/// server; then propagated along dependencies, so a resource that depends on something down or degraded is at least
+/// degraded. id → (status, reason): status is healthy, degraded, down or unknown (no server to observe).
+pub fn health(
+    db: &Connection,
+    now: i64,
+) -> rusqlite::Result<BTreeMap<i64, (&'static str, String)>> {
+    let mut out = BTreeMap::new();
+    let mut names = BTreeMap::new();
+    let mut st = db.prepare(
+        "SELECT r.id, r.name, r.unit, s.name, s.agent_id IS NOT NULL, s.revoked_at IS NOT NULL, s.last_seen, s.services,
+                (SELECT rule_name FROM alerts WHERE server_id = s.id AND status = 'firing' ORDER BY id LIMIT 1)
+         FROM resources r LEFT JOIN servers s ON s.id = r.server_id",
+    )?;
+    let rows = st.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, Option<bool>>(4)?,
+            r.get::<_, Option<bool>>(5)?,
+            r.get::<_, Option<i64>>(6)?,
+            r.get::<_, Option<String>>(7)?,
+            r.get::<_, Option<String>>(8)?,
+        ))
+    })?;
+    for row in rows {
+        let (id, name, unit, server, enrolled, revoked, last_seen, services, alert) = row?;
+        names.insert(id, name);
+        let Some(server) = server else {
+            out.insert(id, ("unknown", "not on a monitored server".to_string()));
+            continue;
+        };
+        let agent = crate::engine::agent_status(
+            enrolled.unwrap_or(false),
+            revoked.unwrap_or(false),
+            last_seen,
+            now,
+        );
+        let failed = unit.as_deref().is_some_and(|u| {
+            services
+                .and_then(|s| {
+                    serde_json::from_str::<Vec<opspilot_core::protocol::ServiceState>>(&s).ok()
+                })
+                .unwrap_or_default()
+                .iter()
+                .any(|s| s.unit == u && s.state == "failed")
+        });
+        let h = match agent {
+            "offline" | "revoked" | "not_enrolled" | "enrolled" => {
+                ("unknown", format!("{server}'s agent is {agent}"))
+            }
+            _ if failed => (
+                "down",
+                format!("{} failed on {server}", unit.unwrap_or_default()),
+            ),
+            "stale" => ("degraded", format!("{server}'s agent is stale")),
+            _ => match alert {
+                Some(rule) => ("degraded", format!("alert {rule} is firing on {server}")),
+                None => ("healthy", format!("on {server}")),
+            },
+        };
+        out.insert(id, h);
+    }
+    let edges: Vec<(i64, i64)> = db
+        .prepare("SELECT resource_id, depends_on FROM dependencies")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    // The graph is acyclic (creates_cycle), so at most one pass per resource settles it.
+    for _ in 0..=out.len() {
+        let mut changed = false;
+        for (from, to) in &edges {
+            let target = out[to].0;
+            if matches!(target, "down" | "degraded") && matches!(out[from].0, "healthy" | "unknown")
+            {
+                let why = format!("depends on {}, which is {target}", names[to]);
+                out.insert(*from, ("degraded", why));
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    Ok(out)
+}
+
 /// The unit a request targets, when it targets one (service actions).
 pub fn unit_of<'a>(action: &str, params: &'a serde_json::Map<String, J>) -> Option<&'a str> {
     action

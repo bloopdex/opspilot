@@ -47,13 +47,15 @@ Inventory, monitoring, checks and single remote operations, from the dashboard a
 maintenance windows), FR-53 (health propagation and correlation), TLS certificate expiry checks, reports.
 
 **Acceptance criteria**
-- Notification channels (generic webhook, Slack, Discord, ntfy) with per-rule routing. Secrets stored encrypted.
-- Maintenance windows suppress alerts and can block automation.
-- Health propagates along dependencies. An incident groups correlated alerts.
-- Users can be limited to server groups, for both reading and execution.
-- Operator-triggered agent key rotation. A minimum agent version, with compatibility warnings.
-- Reports: availability, executions and incidents per period, exportable.
-- Moved from 2.0: wait-for-check procedure steps; daily-time schedules; a cooldown after a failed automated run.
+- [x] Notification channels (generic webhook, Slack, Discord, ntfy) with per-rule routing. Secrets stored encrypted.
+- [x] Maintenance windows suppress alerts and can block automation.
+- [x] Health propagates along dependencies. An incident groups correlated alerts.
+- [x] Users can be limited to server groups, for both reading and execution.
+- [x] Admin-triggered agent key rotation. A minimum agent version, with compatibility warnings.
+- [x] Reports: availability, executions and incidents per period, exportable.
+- [x] TLS certificate expiry warnings on HTTPS checks.
+- [x] Moved from 2.0: wait-for-check procedure steps; daily-time schedules; a cooldown after a failed automated run.
+- [x] Migration from 2.0 is automatic (schema 2 → 3). API v1 and agent protocol 1 stay compatible.
 
 ## 4.0: Hardened, documented and proven
 

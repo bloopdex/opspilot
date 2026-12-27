@@ -38,6 +38,11 @@ password change at the next sign-in.
   rollups (kept 30 days). Gaps in a line mean the agent did not report.
 - **Revoke agent** (admin, typed confirmation): the key stops working at once and the agent exits. Queued jobs are
   cancelled. Enroll again to replace it.
+- **Rotate agent key** (admin, 3.0): the agent generates a new key at its next heartbeat (within 15 s), proves the
+  change with its current key, and the old key stops working. **Agent key rotated** on the server page shows when. If
+  you suspect the host itself is compromised, revoke and re-enroll instead ([ADR-013](adr/013-agent-key-rotation.md)).
+- **Outdated** (3.0): set **Settings → Agents → Minimum agent version** to flag older agents on the overview and the
+  servers page. They keep working; upgrade them when convenient.
 - **Delete** (admin, typed confirmation): removes the server, its agent identity and metrics, and cancels queued
   jobs. Execution history is kept.
 
@@ -81,6 +86,8 @@ A queued execution can be cancelled. A running one cannot: it finishes or times 
   are not followed.
 - **TCP**: `host:port`. Up means a connection was accepted.
 - Interval 10 s – 24 h; timeout 1–60 s and shorter than the interval.
+- **Certificate warning** (3.0, https:// only): the check is down when the server's certificate expires within the
+  given number of days (1–365), with "the certificate expires in N day(s)". The check page shows the expiry date.
 
 A check is **down** after two failures in a row, and **up** again after one success. Status changes are written to
 the audit log. **Check now** runs it at the next scheduler tick. **Pause** stops it without deleting history. The
@@ -125,12 +132,52 @@ notes, executions and runs. Link an execution or a run to an incident when you s
 server and implemented by a unit, with "depends on" edges (cycles are refused). They explain what an action may
 affect and fill an incident's affected resources.
 
+Since 3.0 a step can wait instead of acting: `{"name": "wait for web", "wait_for_check": "web", "timeout_secs": 120}`
+holds the run until the check `web` is up, and fails the step after the timeout.
+
 ## Automations (2.0)
 
-**Automations** (admin) run a procedure on a schedule (every 5 minutes to 7 days) or when an alert rule fires. Each
+**Automations** (admin) run a procedure on a schedule (every 5 minutes to 7 days, or since 3.0 daily at a UTC time) or
+when an alert rule fires. Since 3.0, **cooldown** makes an automation skip its turns for that many minutes after one
+of its runs failed, instead of retrying into the same failure. Each
 one pins a procedure version, lists the classes it may run, and limits runs per hour. It is created disabled;
 **Enable…** needs its name typed. When the procedure gets a new version, the automation stays on its version until
 an admin moves it. Every start, skip and refusal is recorded in `last_result` and the run.
+
+## Notifications (3.0)
+
+**Channels** (admin): a generic webhook, Slack incoming webhook, Discord webhook or ntfy topic URL, and the lowest
+severity it receives. The URL is stored encrypted and shown afterwards only as `scheme://host/…`. **Test** sends a test
+message. In an alert rule, tick the channels it notifies: they get a message when an alert fires and when it
+resolves. The **delivery log** (operator) shows each message: pending (being retried: after 30 s, 1, 2 and 4 min),
+sent, or failed with the error.
+
+## Maintenance windows (3.0)
+
+**Maintenance → New window** (operator): one server, a group, or everything; from now or a later time, for 5 minutes
+to 7 days. During the window, new alerts on what it covers are held back (alerts already firing continue and resolve
+normally), and, unless you allow it, automations whose procedure touches a covered server do not run
+(`last_result` says "skipped: maintenance window …"). Manual actions are not blocked: the window is about noise and
+automation, not about permissions. The overview shows active windows. **End now** finishes one early.
+
+## Correlation and health (3.0)
+
+An alert on a server whose resources overlap those of an unresolved incident joins that incident instead of opening a
+new one; the timeline says which resources they share. **Resources** shows each resource's health: down (its unit
+failed), degraded (its agent is stale, an alert is firing on its server, or something it depends on is down or
+degraded), healthy, or unknown (no monitored server). Health is shown, never used to allow or refuse anything.
+
+## Limiting users to server groups (3.0)
+
+**Users → Servers** (admin): limit a viewer or operator to servers in chosen groups. They then see and act on those
+servers only: others answer "not found", and lists, the overview and reports leave them out. They can start a
+procedure only when every step runs on their servers, and see only the runs and approvals they requested. Checks,
+incidents, resources and alert rules stay visible to everyone. Admins are never limited.
+
+## Reports (3.0)
+
+**Reports** (or `opspilot report`): availability per check, executions by outcome and class, runs, and incidents
+with mean time to acknowledge and to resolve, over the last 1, 7 or 30 days. **CSV** downloads the same numbers.
 
 ## Emergency stop
 
@@ -147,5 +194,6 @@ throughout.
 
 The control plane runs a background tick every 5 s: it expires queued jobs, marks overdue dispatched jobs as lost,
 rolls up metrics every 5 minutes and deletes old data (raw metrics older than 48 h, rollups older than 30 days, check
-results older than 30 days). Runs advance every 2 s and alert rules are evaluated every 15 s. Nothing needs to be
+results older than 30 days). Runs advance every 2 s, alert rules are evaluated every 15 s, and notifications are
+delivered every 5 s (deliveries are kept 30 days). Nothing needs to be
 scheduled externally.

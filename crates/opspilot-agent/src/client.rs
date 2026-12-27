@@ -40,6 +40,7 @@ impl Failure {
     }
 
     /// The control plane answered and refused (4xx). Anything else (no answer, a 5xx) leaves the outcome unknown.
+    /// Used for a rotation request signed with the current key: a refusal means the new key was not stored.
     pub fn is_refusal(&self) -> bool {
         (400..500).contains(&self.status)
     }

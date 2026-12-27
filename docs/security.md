@@ -99,6 +99,7 @@ Each host has its own kill switch: `[execution] enabled = false` in `agent.toml`
 | Enrollment tokens (`ope_…`) | BLAKE3 hash | 15 minutes, single use, one active per server |
 | Agent private keys | on the host only (`agent.key`, 0600) | The control plane stores public keys |
 | Control-plane job-signing key | `<data>/signing.key`, 0600 | **Back it up** ([backup-and-restore.md](backup-and-restore.md)); agents pin its public key |
+| Notification channel URLs (3.0) | ChaCha20-Poly1305 with `<data>/secrets.key` (0600), random nonce each | Shown only as `scheme://host/…`; admin-only; **back up `secrets.key`** or re-enter URLs after a restore ([ADR-011](adr/011-notifications-and-sealed-secrets.md)) |
 
 Secrets are never logged and never returned after creation.
 
@@ -114,6 +115,28 @@ Secrets are never logged and never returned after creation.
   `100.100.100.200`, `192.0.0.192`, `fd00:ec2::/32`, in any IPv6 spelling). The guard runs where the connection is
   made, so DNS rebinding cannot bypass it. Redirects are not followed. Agent-side network checks are off unless `[network_checks] enabled =
   true`, because an agent inside a private network could be used as a pivot.
+
+## Group limits (3.0)
+
+An admin can limit a viewer or operator to servers in chosen groups ([ADR-012](adr/012-group-scoped-users.md)).
+Every server-bound query filters by the limit, and servers outside it answer 404, like servers that do not exist.
+A limited user can start a procedure only if every step's server is within the limit, and sees and decides only the
+approvals and runs they requested. Removing every group leaves the user with no server, never with all of them.
+Checks, incidents, resources, procedures and alert rules remain fleet-wide records.
+
+## Agent key rotation (3.0)
+
+**Rotate agent key** (admin) asks the agent to generate a new key; the agent registers the public half in a request
+signed with its current key, and only while a rotation was requested ([ADR-013](adr/013-agent-key-rotation.md)).
+The private key never leaves the host. If the host may be compromised, revoke and re-enroll instead: whoever holds
+the old key could answer the rotation first.
+
+## Notifications (3.0)
+
+Alert messages go to the channels an alert rule routes to, through the same guarded HTTP client as checks (cloud
+metadata addresses refused, no redirects, 10 s timeout). They carry the alert's rule, subject, severity, message and
+a link to the dashboard: nothing from execution output. Discord mentions are disabled; ntfy headers are kept to one
+line. Messages are delivered at least once: a crash between sending and recording can repeat one.
 
 ## Audit log
 
@@ -131,8 +154,8 @@ the server back, enroll a new agent. The old key is never accepted again.
 ## Known limits
 
 - One control plane; no high availability.
-- Permissions are global per role. Group-scoped permissions are planned for 3.0.
-- Agent key rotation needs re-enrollment. Operator-triggered rotation is planned for 3.0.
+- Group limits (3.0) cover servers and what runs on them; checks, incidents, resources, procedures and alert rules are
+  readable by every user.
 - The control-plane signing key is a file. Anyone who can read the data directory can sign jobs. Every agent still
   enforces its own policy.
 - A procedure step names its server by name. Renaming servers (admin) changes where later steps of a running run,

@@ -72,7 +72,11 @@ pub fn render(kind: &str, p: &J) -> (&'static str, String, Vec<(&'static str, St
         text.push_str(&format!("\n{link}"));
     }
     match kind {
-        "slack" => ("application/json", json!({ "text": text }).to_string(), vec![]),
+        // Slack reads <…> as links and mentions; escaped, the text is shown as written.
+        "slack" => {
+            let text = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+            ("application/json", json!({ "text": text }).to_string(), vec![])
+        }
         "discord" => (
             "application/json",
             // Discord caps content at 2000 characters; mentions are disabled.
@@ -118,19 +122,24 @@ fn send(url: &str, kind: &str, payload: &J) -> Result<(), String> {
 /// Delivers what is due. The database lock is released while a request is in flight.
 pub fn tick(s: &Shared) -> rusqlite::Result<usize> {
     let now = store::now();
-    let due: Vec<(i64, String, Vec<u8>, String, i64)> = s
+    let due: Vec<(i64, i64, String, Vec<u8>, String, i64)> = s
         .db()
         .prepare_cached(
-            "SELECT n.id, c.kind, c.url_sealed, n.payload, n.attempts FROM notifications n
+            "SELECT n.id, n.channel_id, c.kind, c.url_sealed, n.payload, n.attempts FROM notifications n
              JOIN channels c ON c.id = n.channel_id
              WHERE n.status = 'pending' AND n.next_at <= ?1 ORDER BY n.id LIMIT 20",
         )?
         .query_map([now], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut sent = 0;
-    for (id, kind, sealed, payload, attempts) in due {
+    // A channel that just failed is not tried again in this pass: one dead endpoint must not hold up the others.
+    let mut failing = std::collections::HashSet::new();
+    for (id, channel, kind, sealed, payload, attempts) in due {
+        if failing.contains(&channel) {
+            continue;
+        }
         let payload: J = serde_json::from_str(&payload).unwrap_or(J::Null);
         let result = match s.sealer.open(&sealed) {
             Some(url) => send(&url, &kind, &payload),
@@ -147,6 +156,7 @@ pub fn tick(s: &Shared) -> rusqlite::Result<usize> {
                 )?;
             }
             Err(e) => {
+                failing.insert(channel);
                 // 30 s, 1, 2, 4 min, then failed.
                 let (status, next) = if attempts >= MAX_ATTEMPTS {
                     ("failed", now)
@@ -224,5 +234,18 @@ mod tests {
         let (_, b, _) = render("webhook", &p);
         assert_eq!(serde_json::from_str::<J>(&b).unwrap(), p);
         assert!(rank("critical") > rank("major") && rank("major") > rank("minor"));
+        // Slack would turn <!channel> into a mention: it is shown as text.
+        let (_, b, _) = render(
+            "slack",
+            &json!({"event": "firing", "severity": "minor", "rule": "r", "message": "<!channel> & co"}),
+        );
+        let text = serde_json::from_str::<J>(&b).unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            text.contains("&lt;!channel&gt; &amp; co") && !text.contains("<!"),
+            "{text}"
+        );
     }
 }

@@ -110,9 +110,10 @@ enum MaintenanceCmd {
         server: Option<String>,
         #[arg(long, default_value_t = 60)]
         minutes: u32,
-        /// Let automations run during the window (they are blocked by default).
+        /// Hold back automations during the window (administrators only; an administrator's window blocks them by
+        /// default).
         #[arg(long)]
-        allow_automation: bool,
+        block_automation: bool,
         #[arg(long)]
         reason: Option<String>,
     },
@@ -1512,14 +1513,14 @@ fn run(cli: Cli) -> R<()> {
                     name,
                     server,
                     minutes,
-                    allow_automation,
+                    block_automation,
                     reason,
                 } => {
                     let server_id = server.map(|x| api.server_id(&x)).transpose()?;
                     let v = api.post(
                         "/maintenance",
                         json!({"name": name, "server_id": server_id, "duration_minutes": minutes,
-                               "block_automation": !allow_automation, "reason": reason.unwrap_or_default()}),
+                               "block_automation": block_automation.then_some(true), "reason": reason.unwrap_or_default()}),
                     )?;
                     if g.json {
                         out(&v)

@@ -12,9 +12,11 @@ interface Group {
 
 function NewWindow({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
+  const { can } = useAuth();
+  const admin = can("admin");
   const servers = useQuery({ queryKey: ["servers"], queryFn: () => get<{ items: Server[] }>("/servers") });
   const groups = useQuery({ queryKey: ["groups"], queryFn: () => get<{ items: Group[] }>("/groups") });
-  const [f, setF] = useState({ name: "", covers: "", start: "", minutes: "60", block: true, reason: "" });
+  const [f, setF] = useState({ name: "", covers: "", start: "", minutes: "60", block: admin, reason: "" });
   const create = useMutation({
     mutationFn: () => {
       const [kind, id] = f.covers.split(":");
@@ -61,8 +63,8 @@ function NewWindow({ onClose }: { onClose: () => void }) {
         <Field label="Name">{(id) => <input id={id} className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required maxLength={200} />}</Field>
         <Field label="Covers">
           {(id) => (
-            <select id={id} className="input" value={f.covers} onChange={(e) => setF({ ...f, covers: e.target.value })}>
-              <option value="">Every server</option>
+            <select id={id} className="input" required={!admin} value={f.covers} onChange={(e) => setF({ ...f, covers: e.target.value })}>
+              {admin ? <option value="">Every server</option> : <option value="">Choose a server or group</option>}
               <optgroup label="Server">
                 {servers.data?.items.map((s) => (
                   <option key={s.id} value={`s:${s.id}`}>
@@ -89,7 +91,8 @@ function NewWindow({ onClose }: { onClose: () => void }) {
           </Field>
         </div>
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={f.block} onChange={(e) => setF({ ...f, block: e.target.checked })} /> Automations do not run on what it covers
+          <input type="checkbox" checked={f.block} disabled={!admin} onChange={(e) => setF({ ...f, block: e.target.checked })} /> Automations do not run on what it covers
+          {!admin && <span className="text-muted">(administrators only)</span>}
         </label>
         <Field label="Reason (optional)">{(id) => <input id={id} className="input" value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} maxLength={1000} />}</Field>
         <ErrorNote error={create.error} />

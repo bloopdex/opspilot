@@ -453,6 +453,8 @@ export interface Resource {
   description: string;
   dependents: number;
   depends_on: { id: number; name: string; source: string; note: string }[];
+  /** Its own health, or "degraded" because something it depends on is (3.0). */
+  health: { status: "healthy" | "degraded" | "down" | "unknown"; reason: string } | null;
 }
 
 // ------------------------------------------------------------------------------------------------ 3.0

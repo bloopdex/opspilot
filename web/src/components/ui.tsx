@@ -63,6 +63,9 @@ const STATUS: Record<string, { label: string; cls: string; Icon: typeof CheckCir
   resolved: { label: "Resolved", cls: "bg-ok-soft text-ok", Icon: CheckCircle2 },
   open: { label: "Open", cls: "bg-bad-soft text-bad", Icon: AlertTriangle },
   acknowledged: { label: "Acknowledged", cls: "bg-warn-soft text-warn", Icon: Clock },
+  // resource health (3.0)
+  healthy: { label: "Healthy", cls: "bg-ok-soft text-ok", Icon: CheckCircle2 },
+  degraded: { label: "Degraded", cls: "bg-warn-soft text-warn", Icon: AlertTriangle },
   // notifications and maintenance windows (3.0)
   sent: { label: "Sent", cls: "bg-ok-soft text-ok", Icon: CheckCircle2 },
   active: { label: "Active", cls: "bg-warn-soft text-warn", Icon: Clock },

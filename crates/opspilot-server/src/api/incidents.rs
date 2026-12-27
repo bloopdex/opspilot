@@ -201,14 +201,16 @@ fn load_rule(db: &Connection, id: i64) -> ApiResult<J> {
     .ok_or_else(|| ApiError::not_found("alert rule"))
 }
 
-async fn list_rules(State(s): State<Shared>, _a: Auth) -> ApiResult<Json<J>> {
+async fn list_rules(State(s): State<Shared>, a: Auth) -> ApiResult<Json<J>> {
     let db = s.db();
+    let scope = a.scope(&db)?;
     let items: Vec<J> = db
         .prepare(&format!(
             "SELECT {RULE_COLS} FROM alert_rules r LEFT JOIN servers s ON s.id = r.server_id
-             LEFT JOIN checks c ON c.id = r.check_id ORDER BY r.name"
+             LEFT JOIN checks c ON c.id = r.check_id WHERE r.server_id IS NULL OR {} ORDER BY r.name",
+            super::server_in_scope("r.server_id", 1)
         ))?
-        .query_map([], rule_row)?
+        .query_map([&scope], rule_row)?
         .collect::<rusqlite::Result<_>>()?;
     Ok(Json(json!({ "items": items })))
 }
@@ -217,6 +219,19 @@ async fn list_rules(State(s): State<Shared>, _a: Auth) -> ApiResult<Json<J>> {
 const MAX_RULES: i64 = 500;
 
 /// A rule that triggers an automation decides when that automation runs, so changing it is an admin decision.
+/// A group-limited user manages only rules bound to one of their servers (not fleet-wide ones).
+fn guard_scope(db: &Connection, a: &Auth, server: Option<i64>) -> ApiResult<()> {
+    if a.scope(db)?.is_none() {
+        return Ok(());
+    }
+    match server {
+        Some(id) => a.see_server(db, id),
+        None => Err(ApiError::forbidden(
+            "a user limited to server groups can only manage alert rules on one of their servers",
+        )),
+    }
+}
+
 fn guard_automated(db: &Connection, a: &Auth, rule: i64) -> ApiResult<()> {
     let n: i64 = db.query_row(
         "SELECT count(*) FROM automations WHERE alert_rule_id = ?1",
@@ -238,6 +253,7 @@ async fn create_rule(
 ) -> ApiResult<(StatusCode, Json<J>)> {
     a.require(Role::Operator)?;
     let db = s.db();
+    guard_scope(&db, &a, r.server_id)?;
     check_rule(&db, &r)?;
     let count: i64 = db.query_row("SELECT count(*) FROM alert_rules", [], |r| r.get(0))?;
     if count >= MAX_RULES {
@@ -277,7 +293,9 @@ async fn update_rule(
 ) -> ApiResult<Json<J>> {
     a.require(Role::Operator)?;
     let mut db = s.db();
-    load_rule(&db, id)?;
+    let cur = load_rule(&db, id)?;
+    guard_scope(&db, &a, cur["server"]["id"].as_i64())?;
+    guard_scope(&db, &a, r.server_id)?;
     guard_automated(&db, &a, id)?;
     check_rule(&db, &r)?;
     let tx = db.transaction()?;
@@ -342,6 +360,7 @@ async fn delete_rule(
     a.require(Role::Operator)?;
     let db = s.db();
     let v = load_rule(&db, id)?;
+    guard_scope(&db, &a, v["server"]["id"].as_i64())?;
     guard_automated(&db, &a, id)?;
     db.execute("DELETE FROM alert_rules WHERE id = ?1", [id])?;
     record(
@@ -408,7 +427,8 @@ fn incident_row(r: &rusqlite::Row) -> rusqlite::Result<J> {
     }))
 }
 
-fn load_incident(db: &Connection, id: i64) -> ApiResult<J> {
+/// `scope`: a group-limited user sees the incident, but only the alerts and executions of their servers in it.
+fn load_incident(db: &Connection, id: i64, scope: Option<&str>) -> ApiResult<J> {
     let mut v = db
         .query_row(
             &format!("SELECT {INCIDENT_COLS} FROM incidents WHERE id = ?1"),
@@ -438,8 +458,18 @@ fn load_incident(db: &Connection, id: i64) -> ApiResult<J> {
          WHERE ir.incident_id = ?1 ORDER BY r.name",
         |r| Ok(json!({"id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)?})),
     )?;
-    v["alerts"] = list(
-        "SELECT id, rule_name, subject, status, message FROM alerts WHERE incident_id = ?1 ORDER BY id",
+    let scoped = |sql: &str, f: fn(&rusqlite::Row) -> rusqlite::Result<J>| -> rusqlite::Result<J> {
+        Ok(J::Array(
+            db.prepare(&format!(
+                "{sql} AND {} ORDER BY id",
+                super::server_in_scope("server_id", 2)
+            ))?
+            .query_map(params![id, scope], f)?
+            .collect::<rusqlite::Result<_>>()?,
+        ))
+    };
+    v["alerts"] = scoped(
+        "SELECT id, rule_name, subject, status, message FROM alerts WHERE incident_id = ?1",
         |r| {
             Ok(
                 json!({"id": r.get::<_, i64>(0)?, "rule": r.get::<_, String>(1)?, "subject": r.get::<_, String>(2)?,
@@ -447,8 +477,8 @@ fn load_incident(db: &Connection, id: i64) -> ApiResult<J> {
             )
         },
     )?;
-    v["executions"] = list(
-        "SELECT id, server_name, summary, status FROM executions WHERE incident_id = ?1 ORDER BY id",
+    v["executions"] = scoped(
+        "SELECT id, server_name, summary, status FROM executions WHERE incident_id = ?1",
         |r| {
             Ok(
                 json!({"id": r.get::<_, i64>(0)?, "server": r.get::<_, String>(1)?, "summary": r.get::<_, String>(2)?,
@@ -545,15 +575,15 @@ async fn create_incident(
         format!("incident #{id}"),
         Some(title.to_string()),
     );
-    Ok((StatusCode::CREATED, Json(load_incident(&db, id)?)))
+    Ok((
+        StatusCode::CREATED,
+        Json(load_incident(&db, id, a.scope(&db)?.as_deref())?),
+    ))
 }
 
-async fn get_incident(
-    State(s): State<Shared>,
-    _a: Auth,
-    Path(id): Path<i64>,
-) -> ApiResult<Json<J>> {
-    Ok(Json(load_incident(&s.db(), id)?))
+async fn get_incident(State(s): State<Shared>, a: Auth, Path(id): Path<i64>) -> ApiResult<Json<J>> {
+    let db = s.db();
+    Ok(Json(load_incident(&db, id, a.scope(&db)?.as_deref())?))
 }
 
 #[derive(Deserialize)]
@@ -569,7 +599,7 @@ async fn set_status(
 ) -> ApiResult<Json<J>> {
     a.require(Role::Operator)?;
     let db = s.db();
-    let cur = load_incident(&db, id)?;
+    let cur = load_incident(&db, id, a.scope(&db)?.as_deref())?;
     let now = store::now();
     let sql = match r.status.as_str() {
         "acknowledged" => {
@@ -609,7 +639,7 @@ async fn set_status(
         format!("incident #{id}"),
         Some(r.status),
     );
-    Ok(Json(load_incident(&db, id)?))
+    Ok(Json(load_incident(&db, id, a.scope(&db)?.as_deref())?))
 }
 
 #[derive(Deserialize)]
@@ -629,9 +659,12 @@ async fn add_note(
         return Err(ApiError::unprocessable("a note is 1–4000 characters"));
     }
     let db = s.db();
-    load_incident(&db, id)?;
+    load_incident(&db, id, a.scope(&db)?.as_deref())?;
     store::incident_event(&db, id, Some(&a.username), "note", m, None);
-    Ok((StatusCode::CREATED, Json(load_incident(&db, id)?)))
+    Ok((
+        StatusCode::CREATED,
+        Json(load_incident(&db, id, a.scope(&db)?.as_deref())?),
+    ))
 }
 
 // ------------------------------------------------------------------------------------------------------- resources
@@ -704,6 +737,7 @@ fn resources_json(db: &Connection) -> rusqlite::Result<J> {
         let (from, to) = row?;
         deps.entry(from).or_default().push(to);
     }
+    let health = graph::health(db, store::now())?;
     let items: Vec<J> = db
         .prepare(
             "SELECT r.id, r.name, r.kind, r.server_id, s.name, r.unit, r.description,
@@ -717,6 +751,7 @@ fn resources_json(db: &Connection) -> rusqlite::Result<J> {
                 "server": r.get::<_, Option<i64>>(3)?.map(|sid| json!({"id": sid, "name": r.get::<_, Option<String>>(4).ok().flatten()})),
                 "unit": r.get::<_, Option<String>>(5)?, "description": r.get::<_, String>(6)?,
                 "dependents": r.get::<_, i64>(7)?, "depends_on": deps.get(&id).cloned().unwrap_or_default(),
+                "health": health.get(&id).map(|(s, why)| json!({"status": s, "reason": why})),
             }))
         })?
         .collect::<rusqlite::Result<_>>()?;

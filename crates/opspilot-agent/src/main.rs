@@ -282,7 +282,9 @@ impl Agent {
             }
             Err(e) => {
                 self.client.set_key(old);
-                if e.is_refusal() {
+                // Only a refused signature proves the control plane does not hold the new key. Any other answer
+                // (a skewed clock at boot, a proxy error) leaves it in doubt, so the key is kept for the next try.
+                if e.code == "bad_signature" {
                     let _ = std::fs::remove_file(path);
                 }
             }

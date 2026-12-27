@@ -18,6 +18,8 @@ pub fn routes() -> Router<Shared> {
         .route("/checks/{id}/run", post(run_now))
 }
 
+pub const MAX_CHECKS: i64 = 1000;
+
 const COLS: &str = "c.id, c.name, c.kind, c.target, c.expect_status, c.body_contains, c.interval_secs, c.timeout_secs,
     c.enabled, c.server_id, s.name, c.status, c.status_since, c.last_checked, c.last_latency_ms, c.last_error,
     c.consecutive_failures, c.created_at, c.cert_warn_days, c.cert_expires_at";
@@ -155,6 +157,13 @@ async fn create(
         r.cert_warn_days.filter(|w| *w != 0),
     )?;
     let db = s.db();
+    // Each check holds a worker while it runs; a bound keeps them from crowding out everything else.
+    let n: i64 = db.query_row("SELECT count(*) FROM checks", [], |r| r.get(0))?;
+    if n >= MAX_CHECKS {
+        return Err(ApiError::conflict(format!(
+            "at most {MAX_CHECKS} checks; delete unused ones first"
+        )));
+    }
     let res = db.execute(
         "INSERT INTO checks (name, kind, target, expect_status, body_contains, interval_secs, timeout_secs, enabled, server_id, created_at, cert_warn_days)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",

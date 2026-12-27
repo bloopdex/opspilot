@@ -12,5 +12,8 @@
 | [008](008-metrics-sampling.md) | Host metrics sampled by the agent, stored downsampled in SQLite | accepted |
 | [009](009-procedures-as-recorded-state-machines.md) | Procedures run as recorded state machines; automation is an explicit policy | accepted |
 | [010](010-resource-graph-and-impact.md) | A small resource graph explains impact; it does not decide | accepted |
+| [011](011-notifications-and-sealed-secrets.md) | Notifications go through a queue, with channel URLs sealed at rest | accepted |
+| [012](012-group-scoped-users.md) | Users can be limited to server groups; limits are enforced in queries, with 404s | accepted |
+| [013](013-agent-key-rotation.md) | Agent keys rotate on an admin request, proved by the old key and confirmed by the new one | accepted |
 
 Format: Context/Problem → Options → Decision → Why → Consequences → Revisit when (SoT §17).

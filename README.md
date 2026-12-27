@@ -15,23 +15,26 @@ There is no shell anywhere. Commands are argv arrays that the host defines, with
 request records who asked, why, and why it was allowed. Jobs are signed. An agent runs a job at most once, and a job
 whose outcome is unknown is reported as *lost*, never as a success.
 
-> Status: **2.0.0**. Inventory, monitoring, checks, remote operations, procedures, approvals, automation, alerts,
-> incidents and dependencies, from the dashboard and the CLI. Notifications and correlation are planned for 3.0
-> ([ROADMAP.md](ROADMAP.md)).
+> Status: **3.0.0**. Inventory, monitoring, checks, remote operations, procedures, approvals, automation, alerts,
+> incidents and dependencies, notifications, maintenance windows, correlation, group limits, agent key rotation and
+> reports, from the dashboard and the CLI. A tamper-evident audit log, backup commands and OpenAPI are planned for
+> 4.0 ([ROADMAP.md](ROADMAP.md)).
 
-## What it does (2.0)
+## What it does (3.0)
 
 | Area | Included |
 |---|---|
 | Inventory | Servers, groups and labels; one-time enrollment tokens; agent status (online, stale, offline, revoked); host facts |
 | Monitoring | CPU, memory, swap, load, network, disks, uptime; history from 1 hour to 30 days; failed services; a "needs attention" overview |
-| Checks | HTTP (status, latency, body substring) and TCP checks run by the control plane, with availability and failure history |
+| Checks | HTTP (status, latency, body substring, certificate expiry) and TCP checks run by the control plane, with availability and failure history |
 | Operations | `system.info`, `process.list`, `service.status/start/stop/restart`, `logs.tail`, `command.run` (host-defined), `check.http/tcp` from the host |
 | Procedures | Versioned multi-step runbooks with conditions, retries and timeouts; dry run; runs recorded step by step that survive a restart |
-| Automation | Admin-defined, disabled by default: a pinned procedure on a schedule or an alert, limited to allowed classes and a rate |
-| Incidents | Alert rules (metric, check, agent offline), incidents with a timeline, resources with dependencies, and the impact of an action shown before you confirm it |
+| Automation | Admin-defined, disabled by default: a pinned procedure on an interval, a daily time or an alert, limited to allowed classes and a rate, with a cooldown after failures; blocked by maintenance windows |
+| Incidents | Alert rules (metric, check, agent offline), incidents with a timeline, related alerts grouped into one incident, resources with dependencies and propagated health, and the impact of an action shown before you confirm it |
+| Notifications | Webhook, Slack, Discord and ntfy channels per alert rule, URLs encrypted at rest, retried delivery with a log; maintenance windows hold alerts back |
+| Reports | Availability, executions, runs and incident response times per period, with CSV export |
 | Safety | A second person's approval per class or procedure, risk classes, a role policy, typed confirmation, the emergency stop, the agent's local policy, signed jobs, at-most-once execution, an audit log |
-| Access | Users with viewer, operator and admin roles; API tokens for the CLI; CSRF-protected sessions |
+| Access | Users with viewer, operator and admin roles, optionally limited to server groups; API tokens for the CLI; CSRF-protected sessions; agent key rotation and a minimum agent version |
 
 It does not replace Prometheus, Ansible or a full RMM. See [docs/research/phase-0-research.md](docs/research/phase-0-research.md)
 for the positioning.

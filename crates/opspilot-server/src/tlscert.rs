@@ -33,16 +33,12 @@ pub fn leaf_not_after(
     let name = ServerName::try_from(host.to_string())
         .map_err(|_| format!("{host} is not a TLS server name"))?;
     let mut conn = ClientConnection::new(Arc::new(cfg), name).map_err(|e| e.to_string())?;
-    let started = Instant::now();
-    let mut sock = TcpStream::connect_timeout(&addr, timeout)
+    let until = Instant::now() + timeout;
+    let sock = TcpStream::connect_timeout(&addr, timeout)
         .map_err(|e| format!("connect to {addr}: {e}"))?;
-    sock.set_read_timeout(Some(timeout)).ok();
-    sock.set_write_timeout(Some(timeout)).ok();
+    let mut io = Deadline { sock, until };
     while conn.is_handshaking() {
-        if started.elapsed() > timeout {
-            return Err(format!("TLS handshake with {host} timed out"));
-        }
-        conn.complete_io(&mut sock)
+        conn.complete_io(&mut io)
             .map_err(|e| format!("TLS handshake with {host}: {e}"))?;
     }
     let leaf = conn
@@ -50,6 +46,44 @@ pub fn leaf_not_after(
         .and_then(|c| c.first())
         .ok_or("the server sent no certificate")?;
     not_after(leaf).ok_or_else(|| "cannot read the certificate's expiry date".into())
+}
+
+/// A socket whose every read and write waits at most until one deadline, so a peer that trickles bytes cannot hold
+/// the probe (rustls' complete_io reads in its own loop until the handshake ends).
+struct Deadline {
+    sock: TcpStream,
+    until: Instant,
+}
+
+impl Deadline {
+    fn left(&self) -> std::io::Result<Duration> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "timed out",
+            ))
+        } else {
+            Ok(left)
+        }
+    }
+}
+
+impl std::io::Read for Deadline {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.sock.set_read_timeout(Some(self.left()?))?;
+        self.sock.read(buf)
+    }
+}
+
+impl std::io::Write for Deadline {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.sock.set_write_timeout(Some(self.left()?))?;
+        self.sock.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.sock.flush()
+    }
 }
 
 /// One DER element: (tag, content, what follows).
@@ -216,5 +250,32 @@ mod tests {
         let err = leaf_not_after(addr, "localhost", t5, RootCertStore::empty()).unwrap_err();
         assert!(err.contains("TLS handshake"), "{err}");
         t.join().unwrap();
+    }
+
+    /// A server that trickles one byte at a time, each within the timeout, is cut off at the overall deadline.
+    #[test]
+    fn a_trickling_server_cannot_hold_the_probe() {
+        use std::io::Write;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            // A TLS handshake record header announcing 16 KiB, then its body one byte every 100 ms.
+            let _ = s.write_all(&[0x16, 0x03, 0x03, 0x40, 0x00]);
+            for _ in 0..200 {
+                std::thread::sleep(Duration::from_millis(100));
+                if s.write_all(&[0]).is_err() {
+                    break;
+                }
+            }
+        });
+        let started = Instant::now();
+        let err = leaf_not_after(addr, "localhost", Duration::from_secs(1), webpki()).unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(err.contains("TLS handshake"), "{err}");
     }
 }

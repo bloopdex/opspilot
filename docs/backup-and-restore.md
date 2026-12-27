@@ -10,7 +10,10 @@ or `--data-dir`):
 | `state.db` (+ `state.db-wal`, `state.db-shm` while running) | Users, servers, agent public keys, executions, checks, metrics, audit, policy | Everything is gone; every agent must be enrolled again |
 | `signing.key` | The control plane's private job-signing key | **Agents pinned its public key at enrollment and reject jobs signed by any other key.** Every agent would need to be enrolled again. |
 
-Back up both, together. `signing.key` is a secret: store the backup where only administrators can read it.
+| `secrets.key` (3.0) | The key that encrypts notification channel URLs | Channels cannot send (their URLs cannot be decrypted); re-enter each channel's URL. Nothing else is affected. |
+
+Back them up together. `signing.key` and `secrets.key` are secrets: store the backup where only administrators can
+read it.
 
 On agents, `/var/lib/opspilot` holds the agent's identity and private key. Backing it up is optional: a lost agent
 identity is replaced by revoking and enrolling again. `/etc/opspilot/agent.toml` is configuration. Keep it with
@@ -36,6 +39,7 @@ lost. Jobs queued during the stop are dispatched afterwards.
 ```sh
 sudo sqlite3 /var/lib/opspilot-server/state.db ".backup '/root/opspilot-state.db'"
 sudo cp /var/lib/opspilot-server/signing.key /root/opspilot-signing.key
+sudo cp /var/lib/opspilot-server/secrets.key /root/opspilot-secrets.key   # 3.0 and later
 ```
 
 Do not copy `state.db` alone with `cp` while the server runs: recent changes in the WAL file would be missing, or the
@@ -52,9 +56,9 @@ docker compose start opspilot
 ## Restoring
 
 1. Stop the server.
-2. Replace the data directory's contents with the backup (`state.db` and `signing.key`). Remove any stale
+2. Replace the data directory's contents with the backup (`state.db`, `signing.key` and, since 3.0, `secrets.key`). Remove any stale
    `state.db-wal` / `state.db-shm` that are not part of the backup.
-3. Make sure the files belong to the service user and `signing.key` has mode 0600.
+3. Make sure the files belong to the service user and the key files have mode 0600.
 4. Start the server **with the same version or a newer one**. A newer version migrates the database. An older version
    refuses a newer database.
 

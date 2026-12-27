@@ -394,6 +394,7 @@ export function Resources() {
                 <tr>
                   <th scope="col">Resource</th>
                   <th scope="col">Kind</th>
+                  <th scope="col">Health</th>
                   <th scope="col">Runs on</th>
                   <th scope="col">Depends on</th>
                   <th scope="col">Dependents</th>
@@ -410,6 +411,10 @@ export function Resources() {
                       {x.description && <p className="text-xs text-muted">{x.description}</p>}
                     </td>
                     <td>{x.kind}</td>
+                    <td>
+                      <StatusBadge status={x.health?.status} />
+                      {x.health && x.health.status !== "healthy" && <p className="text-xs text-muted">{x.health.reason}</p>}
+                    </td>
                     <td>{x.server ? `${x.server.name}${x.unit ? ` as ${x.unit}` : ""}` : "—"}</td>
                     <td>
                       <ul>
