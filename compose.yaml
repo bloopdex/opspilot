@@ -1,0 +1,36 @@
+# The OpsPilot control plane behind Caddy, which obtains and renews the HTTPS certificate for OPSPILOT_DOMAIN.
+#   OPSPILOT_DOMAIN=ops.example.org docker compose up -d
+#   docker compose logs opspilot      # the one-time setup token for the first administrator
+# Agents connect to https://$OPSPILOT_DOMAIN. The OpsPilot port is not published: only Caddy reaches it.
+services:
+  opspilot:
+    image: ghcr.io/bloopdex/opspilot:latest
+    build: .
+    restart: unless-stopped
+    environment:
+      OPSPILOT_BEHIND_PROXY: "true"
+      OPSPILOT_PUBLIC_URL: https://${OPSPILOT_DOMAIN:?set OPSPILOT_DOMAIN to the public host name}
+    volumes:
+      - opspilot-data:/data
+    networks: [internal]
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      opspilot:
+        condition: service_healthy
+    ports: ["80:80", "443:443"]
+    environment:
+      OPSPILOT_DOMAIN: ${OPSPILOT_DOMAIN:?set OPSPILOT_DOMAIN to the public host name}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    networks: [internal]
+
+volumes:
+  opspilot-data:
+  caddy-data:
+
+networks:
+  internal:

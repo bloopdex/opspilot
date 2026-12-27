@@ -492,7 +492,7 @@ async fn create_enrollment(
         StatusCode::CREATED,
         Json(json!({
             "token": token, "expires_at": iso(now + ENROLL_TTL_SECS), "control_plane_url": url,
-            "command": format!("sudo opspilot-agent enroll --url {url} --token {token}"),
+            "command": format!("sudo -u opspilot opspilot-agent enroll --url {url} --token {token}"),
         })),
     ))
 }

@@ -34,12 +34,12 @@ describe("api", () => {
   it("reports a lost session to listeners, but not a failed sign-in", async () => {
     const seen: string[] = [];
     const off = onAuthProblem((e) => seen.push(e.code));
-    vi.stubGlobal("fetch", reply(401, { error: { code: "unauthenticated", message: "sign in" } }));
+    vi.stubGlobal("fetch", reply(401, { error: { code: "unauthorized", message: "sign in first" } }));
     await get("/servers").catch(() => {});
     await post("/auth/login", {}).catch(() => {});
     off();
     await get("/servers").catch(() => {});
-    expect(seen).toEqual(["unauthenticated"]);
+    expect(seen).toEqual(["unauthorized"]);
   });
 
   it("maps a network failure to a readable error", async () => {

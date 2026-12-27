@@ -737,6 +737,6 @@ fn checks_validation_and_web_guards() {
         .get(format!("{}/api/v1/overview", srv.base))
         .call()
         .unwrap();
-    assert_eq!(r.headers().get("content-security-policy").is_some(), true);
+    assert!(r.headers().get("content-security-policy").is_some());
     assert_eq!(r.status().as_u16(), 401);
 }

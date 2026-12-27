@@ -25,8 +25,8 @@ IDs are referenced from tests and the roadmap. The version that delivers each re
 ### Monitoring
 - **FR-20** [1.0] CPU, memory, swap, disk per mount, network rates, load, uptime per server, current and history
   (1 h, 24 h, 7 d, 30 d).
-- **FR-21** [1.0] HTTP checks (status, latency, optional body substring, TLS certificate expiry) and TCP checks
-  (connect latency), run by the control plane on an interval; history; status up/down/unknown.
+- **FR-21** [1.0] HTTP checks (status, latency, optional body substring) and TCP checks (connect latency), run by
+  the control plane on an interval; history; status up/down/unknown. TLS certificate expiry checks: [3.0].
 - **FR-22** [1.0] Service status for units listed in the agent policy.
 - **FR-23** [2.0] Alert rules: metric thresholds with duration, check failures, agent offline; deduplicated.
 - **FR-24** [3.0] Notification channels (generic webhook, Slack, Discord, ntfy); maintenance windows.
@@ -34,8 +34,7 @@ IDs are referenced from tests and the roadmap. The version that delivers each re
 ### Operations
 - **FR-30** [1.0] Run a catalog action on a server with validated parameters; see status, output, exit code,
   duration; cancel a queued job.
-- **FR-31** [1.0] Policy: action class → minimum role; disruptive actions confirm with the server name; optional
-  approval requirement.
+- **FR-31** [1.0] Policy: action class → minimum role; disruptive actions confirm with the server name. (Approvals: FR-34.)
 - **FR-32** [1.0] Execution history, filterable by server, action, status, actor.
 - **FR-33** [1.0] Emergency stop (fleet-wide execution halt), audited.
 - **FR-34** [2.0] Approvals: a second operator approves a pending execution; the requester cannot approve.
@@ -60,7 +59,7 @@ IDs are referenced from tests and the roadmap. The version that delivers each re
 - **FR-61** [4.0] Tamper-evident audit (hash chain) with a verification command.
 
 ### CLI
-- **FR-70** [1.0] `opspilot login|servers|agents|exec|executions|checks|status|token|config` with `--json`,
+- **FR-70** [1.0] `opspilot login|logout|status|servers|actions|exec|executions|checks|config` with `--json`,
   meaningful exit codes, help.
 
 ## Non-functional requirements

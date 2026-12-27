@@ -1,0 +1,24 @@
+[Unit]
+Description=OpsPilot agent
+Documentation=https://github.com/bloopdex/opspilot/blob/main/docs/agent-architecture.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=opspilot
+Group=opspilot
+ExecStart=/usr/local/bin/opspilot-agent run --policy /etc/opspilot/agent.toml --state-dir /var/lib/opspilot
+Restart=on-failure
+RestartSec=5
+# 3: the agent was revoked or is unknown to the control plane; 2: invalid configuration. Restarting cannot help.
+RestartPreventExitStatus=2 3
+# Hardening. The agent never needs root. If agent.toml sets services.sudo = true, sudo needs new privileges:
+# run `systemctl edit opspilot-agent` and add [Service] NoNewPrivileges=no (install-agent.sh prints this).
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectSystem=full
+ReadWritePaths=/var/lib/opspilot
+
+[Install]
+WantedBy=multi-user.target

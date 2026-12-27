@@ -1,0 +1,33 @@
+[Unit]
+Description=OpsPilot control plane
+Documentation=https://github.com/bloopdex/opspilot/blob/main/docs/installation.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=opspilot
+Group=opspilot
+# Settings (OPSPILOT_PUBLIC_URL, OPSPILOT_BEHIND_PROXY, TLS files, ...): docs/configuration.md
+EnvironmentFile=-/etc/opspilot/server.env
+Environment=OPSPILOT_DATA_DIR=/var/lib/opspilot-server OPSPILOT_WEB_DIR=/usr/share/opspilot/web
+ExecStart=/usr/local/bin/opspilot-server serve
+Restart=on-failure
+RestartSec=5
+StateDirectory=opspilot-server
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

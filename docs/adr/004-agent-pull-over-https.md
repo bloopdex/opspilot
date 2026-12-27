@@ -12,7 +12,7 @@
 5. *Agent-initiated HTTPS with long-poll.*
 
 **Decision.** Option 5. The agent sends a heartbeat (with a metrics sample) every 15 s and holds one long-poll
-request (`POST /agent/v1/jobs/poll`, up to 25 s) for work. Results are posted back. Everything is JSON over
+request (`POST /agent/v1/poll`, up to 25 s) for work. Results are posted back. Everything is JSON over
 HTTP/1.1, behind any reverse proxy.
 
 **Why.** No inbound ports on managed hosts; works through NAT and corporate proxies; one protocol for everything;

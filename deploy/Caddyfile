@@ -1,0 +1,4 @@
+{$OPSPILOT_DOMAIN} {
+	encode gzip
+	reverse_proxy opspilot:8080
+}

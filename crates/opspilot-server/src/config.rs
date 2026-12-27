@@ -1,5 +1,5 @@
 //! Server settings (flags or environment variables) and the startup rules for remote access
-//! (docs/server.md § Remote access): plain HTTP only on loopback, otherwise TLS here or HTTPS at a reverse proxy.
+//! (docs/configuration.md § Remote access): plain HTTP only on loopback, otherwise TLS here or HTTPS at a reverse proxy.
 
 use clap::Args;
 use std::net::SocketAddr;

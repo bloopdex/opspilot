@@ -602,7 +602,8 @@ fn run(cli: Cli) -> R<()> {
                 ServersCmd::List => {
                     let v = api.get("/servers")?;
                     if g.json {
-                        return Ok(out(&v));
+                        out(&v);
+                        return Ok(());
                     }
                     let rows = v["items"]
                         .as_array()
@@ -689,7 +690,8 @@ fn run(cli: Cli) -> R<()> {
         Cmd::Actions => {
             let v = Api::new(g)?.get("/actions")?;
             if g.json {
-                return Ok(out(&v));
+                out(&v);
+                return Ok(());
             }
             let rows = v["items"]
                 .as_array()
@@ -764,7 +766,8 @@ fn run(cli: Cli) -> R<()> {
                     }
                     let v = api.get(&q)?;
                     if g.json {
-                        return Ok(out(&v));
+                        out(&v);
+                        return Ok(());
                     }
                     let rows = v["items"]
                         .as_array()
@@ -803,7 +806,8 @@ fn run(cli: Cli) -> R<()> {
                 ChecksCmd::List => {
                     let v = api.get("/checks")?;
                     if g.json {
-                        return Ok(out(&v));
+                        out(&v);
+                        return Ok(());
                     }
                     let rows = v["items"]
                         .as_array()

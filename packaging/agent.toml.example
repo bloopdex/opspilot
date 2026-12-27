@@ -1,0 +1,43 @@
+# /etc/opspilot/agent.toml: what the OpsPilot control plane may do on THIS host. The control plane cannot change
+# this file; an action must be allowed here AND by the control plane's role policy. Unknown keys are errors.
+# Check it with: opspilot-agent check-policy --policy /etc/opspilot/agent.toml
+# The agent reloads it when it changes (no restart needed).
+
+[execution]
+# false: only observe actions run (a local kill switch).
+enabled = true
+# Action classes this host accepts. Default: observe only. Add "operate" and "disruptive" deliberately.
+allow = ["observe"]
+# allow = ["observe", "operate", "disruptive"]
+
+[services]
+# "systemd", "windows" or "none"; leave out to detect.
+# manager = "systemd"
+# Run systemctl through `sudo -n` (the agent is not root). install-agent.sh prints the matching sudoers lines.
+sudo = false
+# The only services the control plane may query, start, stop or restart. Anything else is refused.
+allowed = []
+# allowed = ["nginx.service", "postgresql.service"]
+
+[network_checks]
+# Allow check.http / check.tcp to run FROM this host. Off by default: an agent inside a private network is a pivot.
+enabled = false
+
+# Named log sources for logs.tail. Only these can be read.
+# [[logs]]
+# name = "nginx-error"
+# file = "/var/log/nginx/error.log"
+#
+# [[logs]]
+# name = "app"
+# journald_unit = "myapp.service"   # the agent user must be in the systemd-journal group
+
+# Named commands for command.run: argv arrays, never a shell. Each {name} placeholder is an argument the operator
+# supplies; its value must match the whole regular expression and is passed as a single argv element.
+# [[commands]]
+# name = "disk-usage"
+# argv = ["du", "-sh", "/var/lib/{dir}"]
+# class = "observe"
+# timeout_secs = 30
+# description = "Size of a directory under /var/lib"
+# args = { dir = "[a-z0-9_-]{1,32}" }

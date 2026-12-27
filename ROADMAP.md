@@ -1,0 +1,74 @@
+# Roadmap
+
+OpsPilot ships in four major versions. Each one is complete in itself and keeps the same safety model: typed actions,
+two authorizations, no shell. Requirements (FR-n) are in [docs/product.md](docs/product.md).
+
+## 1.0: Observe and operate safely
+
+Inventory, monitoring, checks and single remote operations, from the dashboard and the CLI.
+
+**Scope:** FR-1–4, FR-10–13, FR-20–22, FR-30–33, FR-60, FR-70.
+
+**Acceptance criteria**
+- [x] An admin adds a server and enrolls an agent with a one-time token. The agent reports host facts, metrics and
+  services within 15 s.
+- [x] Agents are online, stale, offline or revoked according to their heartbeats.
+- [x] Metrics history from 1 h to 30 d. HTTP/TCP checks with up/down state and availability.
+- [x] Observe, operate and disruptive actions run only when the role policy, the typed confirmation (disruptive) and
+  the agent's local policy all allow them. Every request stores its decision.
+- [x] No shell. Command arguments are matched against host-defined patterns and passed as single argv elements.
+- [x] Signed agent requests (replay- and skew-protected) and signed jobs. Each job runs at most once. A job without a
+  result is `lost`, never `succeeded`.
+- [x] Emergency stop, revocation (the agent exits with code 3), audit log.
+- [x] CLI with token login, `--json` and documented exit codes.
+- [x] Tests: unit, in-process API, real processes, and the browser with axe. CI on Linux and Windows. Container
+  image. Release archives with checksums.
+
+## 2.0: Procedures, automation, incidents and dependencies
+
+**Scope:** FR-23 (alert rules), FR-34 (approvals), FR-40–42 (procedures, runs, schedules and triggers), FR-50–52
+(incidents, resources and dependencies, impact analysis).
+
+**Acceptance criteria**
+- Procedures: named, versioned, multi-step (target, action, params, condition, retries, timeout). Runs are recorded
+  state machines that survive a control-plane restart. Dry run. Cancel.
+- Approvals: a policy can require a second person for a class or a procedure. The requester cannot approve.
+- Schedules and event triggers run procedures only under an explicit automation policy: which procedure, which
+  targets, which classes, with a rate limit. Nothing automatic is enabled by default.
+- Alert rules (metric threshold over a duration, check down, agent offline), deduplicated, with state history.
+- Incidents (severity, status, timeline, affected resources), opened by hand or from an alert.
+- Resources (application, database, cache, worker, external, service) and dependency edges. Disruptive actions show
+  the dependents that may be affected before confirmation.
+- Migration from 1.0 is automatic (schema 1 → 2). API v1 and agent protocol 1 stay compatible.
+
+## 3.0: Notifications, correlation and fleet scale
+
+**Scope:** FR-5 (group-scoped permissions), FR-14 (agent key rotation, compatibility), FR-24 (notifications,
+maintenance windows), FR-53 (health propagation and correlation), TLS certificate expiry checks, reports.
+
+**Acceptance criteria**
+- Notification channels (generic webhook, Slack, Discord, ntfy) with per-rule routing. Secrets stored encrypted.
+- Maintenance windows suppress alerts and can block automation.
+- Health propagates along dependencies. An incident groups correlated alerts.
+- Users can be limited to server groups, for both reading and execution.
+- Operator-triggered agent key rotation. A minimum agent version, with compatibility warnings.
+- Reports: availability, executions and incidents per period, exportable.
+
+## 4.0: Hardened, documented and proven
+
+**Scope:** FR-61 (tamper-evident audit), backup and restore commands, OpenAPI, performance baselines (NFR-3, NFR-4),
+upgrade path from 1.0.
+
+**Acceptance criteria**
+- `opspilot-server backup` / `restore` with integrity checks, covering the database and the signing key.
+- Audit log with a hash chain and a `verify` command.
+- An OpenAPI description of `/api/v1`, checked against the implementation in CI.
+- Measured baselines: agent idle footprint, and a control plane handling 200 simulated agents with p95 API latency
+  recorded. Benchmarks reproducible from the repository.
+- Upgrade tests from 1.0, 2.0 and 3.0 databases to 4.0.
+- A security review of every release-blocking finding, recorded in docs.
+
+## Not planned
+
+Configuration management (use Ansible or Salt), log aggregation (use Loki or Elastic), metrics at Prometheus scale,
+container orchestration, remote shells.
