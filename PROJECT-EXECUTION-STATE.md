@@ -6,12 +6,13 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 | Field | Value |
 |---|---|
 | Target version | 4.0.0 |
-| Current version | 3.0.0 (released); 4.0.0 complete locally, release in progress |
-| Lifecycle stage (SoT §15) | EVOLUTION (toward 4.0) |
-| Current phase | 4.0: audit hash chain, backup and restore, OpenAPI, performance baselines, upgrade tests |
+| Current version | 4.0.0 (released; the target version) |
+| Lifecycle stage (SoT §15) | MAINTENANCE (4.0.0 target reached) |
+| Current phase | none open: all four planned releases are published |
 | Branch | `main` |
 | Repository | https://github.com/bloopdex/opspilot (public) |
-| Latest release | v3.0.0, 2026-12-27T12:30:54Z: tag on `bf84422`, release run 52107519260 (CI gate, 3 archives, checksums, image all succeeded), https://github.com/bloopdex/opspilot/releases/tag/v3.0.0 (Linux and Windows archives checked against SHA256SUMS), image `ghcr.io/bloopdex/opspilot:3.0.0` (`sha256:951ead2f…`, manifest fetched anonymously: 200) |
+| Latest release | v4.0.0, 2026-12-27T13:20:28Z: tag on `ae7e6c2`, release run 52113433086 (CI gate, 3 archives, checksums, image all succeeded), https://github.com/bloopdex/opspilot/releases/tag/v4.0.0 (Linux archive checked against SHA256SUMS), image `ghcr.io/bloopdex/opspilot:4.0.0` (`sha256:206ef8ec…`, manifest fetched anonymously: 200) |
+| Release before | v3.0.0, 2026-12-27T12:30:54Z: tag on `bf84422`, release run 52107519260 (CI gate, 3 archives, checksums, image all succeeded), https://github.com/bloopdex/opspilot/releases/tag/v3.0.0 (Linux and Windows archives checked against SHA256SUMS), image `ghcr.io/bloopdex/opspilot:3.0.0` (`sha256:951ead2f…`, manifest fetched anonymously: 200) |
 | Earlier release | v2.0.0, 2026-12-27T11:18:56Z: tag on `b0c904e`, release run 52099570937 (CI gate, 3 archives, checksums, image all succeeded), https://github.com/bloopdex/opspilot/releases/tag/v2.0.0 (Linux archive checked against SHA256SUMS), image `ghcr.io/bloopdex/opspilot:2.0.0` (`sha256:293d321f…`, manifest fetched anonymously: 200) |
 | Previous release | v1.0.0, 2026-12-27: tag on `2cb16b3`, release run 52091648948, https://github.com/bloopdex/opspilot/releases/tag/v1.0.0 (3 archives + SHA256SUMS; Linux archive checked against it), image `ghcr.io/bloopdex/opspilot:1.0.0` (`sha256:806a47f6…`, pulled anonymously) |
 | Last updated | 2026-12-27 |
@@ -29,7 +30,7 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 | 6 | Advanced Monitoring (alerts, notifications, correlation) | 2.0 / 3.0 | DONE: alert rules (2.0); channels, maintenance, correlation, health propagation, certificate expiry, reports (3.0) |
 | 7 | Full Dashboard and CLI | 2.0 slice DONE | 2.0 pages (procedures, runs, approvals, incidents, alerts, resources, automations) and CLI commands |
 | 8 | Security and Reliability Hardening | 3.0 slice DONE | independent reviews of 1.0, 2.0 and 3.0 (see below); group scopes and key rotation (3.0); continues each release |
-| 9 | Performance, Packaging and Release | 4.0 slice done locally | packaging, CI, release workflow; baselines measured (docs/performance.md); upgrade tests from released databases |
+| 9 | Performance, Packaging and Release | 4.0 slice DONE | packaging, CI, release workflow; baselines measured (docs/performance.md); upgrade tests from released databases |
 
 ## Milestones
 
@@ -41,7 +42,7 @@ This file is updated at the end of every work cycle. On resumption, **verify** i
 - [x] M6 v1.0.0 released (tag, archives, checksums, image) and confirmed by GitHub
 - [x] M7 v2.0.0: server and CLI (`8e3d328`), dashboard (`eeed4ea`), review fixes and docs (`2587a8c`), FR-40/42 deviations recorded (`b0c904e`); CI run 52099044471 green on ubuntu-24.04 and windows-2025 (agent 12/11, cli 2, core 15, e2e 1, server 30, Playwright 1); released and confirmed by GitHub
 - [x] M8 v3.0.0: `37b3f40`, `2c80f37`, `bf84422`; CI run 52106765907 green on ubuntu-24.04 and windows-2025 (agent 12/11, cli 2, core 15, e2e 1, server 46); released and confirmed by GitHub
-- [ ] M9 v4.0.0
+- [x] M9 v4.0.0: `ae7e6c2`; CI run 52112811703 green on ubuntu-24.04 and windows-2025 (agent 12/11, cli 2, core 15, e2e 1, server 53; upgrade and OpenAPI tests on both); released and confirmed by GitHub
 
 ## Verified test results (local, Windows 11, Rust 1.99.1, Node 26, 2026-12-27)
 
@@ -146,5 +147,6 @@ review (4.0).
 
 ## Next action
 
-Commit and push the 4.0 work, wait for green CI, tag v4.0.0 and verify the release on GitHub; then the Logseq pages
-and the SoT proposal for 4.0.0 (the target version).
+None required: 4.0.0 is released. Open items for a later version: run the agent on macOS in CI, measure
+performance on Linux, test systemd and the installer on a real host, shellcheck `scripts/`, and a verify button on
+the dashboard Audit page (verification is API and CLI only). Applying the SoT proposal is for the SoT owner.

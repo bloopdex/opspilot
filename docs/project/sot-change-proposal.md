@@ -4,23 +4,25 @@
 session while OpsPilot was built, so this change is prepared here as a separate, reviewable record. Nothing in the
 Source of Truth was modified. Each release updates the facts below before the owner applies them.
 
-**Target file:** `A:\BloopLab\BloopLab-SOURCE-OF-TRUTH.md`, version 1.0.45 (2026-12-27).
+**Target file:** `A:\BloopLab\BloopLab-SOURCE-OF-TRUTH.md`, version 1.0.47 (2026-12-27; SyncForge took Section 6.13 and changelog 1.0.46 after this proposal was
+first written, so OpsPilot moves to 6.14). If the file has changed again, use the next free numbers.
 
 ## §0 / §1 — counts
 
-The file says "11 tool projects". With OpsPilot it would be 12. Update §0's opening, §1 *Scope* and the §6 heading.
+The file says "12 tool projects". With OpsPilot it would be 13. Update §0's opening, §1 *Scope* and the §6 heading.
 
-## §6 Projects — new entry 6.13
+## §6 Projects — new entry 6.14
 
-> ### 6.13 OpsPilot — safe, explainable operational execution
+> ### 6.14 OpsPilot — safe, explainable operational execution
 >
 > - **Purpose:** a self-hosted control plane and a lightweight agent per server for safe, explainable,
 >   dependency-aware operational execution on a small fleet of Linux servers. Web dashboard first, CLI second.
 >   Monitoring is a supporting feature ("enough to know when to act"). Evaluated by Section 18 in Phase 0:
 >   average 7.4, Usefulness 8, Feasibility 6 → BUILD (narrowed; thin feasibility margin recorded).
->   `[IMPLEMENTED — v3.0.0]` (1.0: inventory, monitoring, checks, safe single operations; 2.0: procedures, approvals,
+>   `[IMPLEMENTED — v4.0.0]` (1.0: inventory, monitoring, checks, safe single operations; 2.0: procedures, approvals,
 >   automation under explicit policy, alerts, incidents, dependencies and impact; 3.0: notification channels,
->   maintenance windows, correlation and health propagation, group-limited users, agent key rotation, reports)
+>   maintenance windows, correlation and health propagation, group-limited users, agent key rotation, reports; 4.0: hash-chained audit log with anchors, backup and
+>   restore, OpenAPI 3.1 spec, upgrade tests from released databases, performance baselines)
 > - **Problem:** small fleets are run over SSH with commands from memory, no record of who ran what, root shells for
 >   one-service restarts, and impact guessed from memory. `[FACT from repo docs/research]`
 > - **Design philosophy:** typed actions instead of shells; two-key authorization (the control plane authorizes
@@ -61,7 +63,7 @@ New row:
 
 | Project | Phase count | Current phase | Repo | Code | Tests | Benchmarks |
 |---|---|---|---|---|---|---|
-| OpsPilot | 10 | **v3.0.0 RELEASED (2026-12-27)**, tag on `bf84422`, release run 52107519260; archives for Linux x86_64, macOS aarch64, Windows x86_64 with SHA256SUMS; image `ghcr.io/bloopdex/opspilot:3.0.0`. v2.0.0 (tag on `b0c904e`) and v1.0.0 (tag on `2cb16b3`) before it. Next: 4.0. | https://github.com/bloopdex/opspilot (public); local `A:\BloopLab\OpsPilot` | yes — Rust workspace: core, server (API, store, dispatch, checks), agent (policy, signed protocol, ledger, metrics), CLI; React dashboard | yes — Rust tests (core 15, agent 12/11, server 46, cli 2, real-process e2e 1) passing on ubuntu-24.04 and windows-2025 in CI (run 52106765907); 16 dashboard unit tests; Playwright e2e with axe | none yet (4.0 scope) |
+| OpsPilot | 10 | **v4.0.0 RELEASED (2026-12-27)**, the target version: tag on `ae7e6c2`, release run 52113433086; archives for Linux x86_64, macOS aarch64, Windows x86_64 with SHA256SUMS; image `ghcr.io/bloopdex/opspilot:4.0.0`. v3.0.0 (`bf84422`), v2.0.0 (`b0c904e`) and v1.0.0 (`2cb16b3`) before it. | https://github.com/bloopdex/opspilot (public); local `A:\BloopLab\OpsPilot` | yes — Rust workspace: core, server (API, store, dispatch, checks), agent (policy, signed protocol, ledger, metrics), CLI; React dashboard | yes — Rust tests (core 15, agent 12/11, server 53, cli 2, real-process e2e 1) passing on ubuntu-24.04 and windows-2025 in CI (run 52112811703); 16 dashboard unit tests; Playwright e2e with axe | docs/performance.md: 200 simulated agents on one Windows 11 desktop (operator GET p95 12.8 ms, server RSS max 38.7 MiB); agent idle 15.7 MiB, 0.03 % CPU. Linux not measured |
 
 In the "Nothing is implemented EXCEPT …" bullet, add **OpsPilot** with a pointer to its row.
 
@@ -88,6 +90,6 @@ No structural change: `pages/OpsPilot.md`, `pages/OpsPilot___Phase 0 … Phase 9
 
 New row (version number assigned when applied):
 
-> | 1.0.46 | <date applied> | **OpsPilot added (Section 6.13).** New project from the OpsPilot master prompt. Phase 0
-> BUILD-narrowed (7.4). v1.0.0, v2.0.0 and v3.0.0 released 2026-12-27 (v3.0.0: tag on `bf84422`, run 52107519260,
-> image `ghcr.io/bloopdex/opspilot:3.0.0`). Applies the repository's `docs/project/sot-change-proposal.md`. |
+> | 1.0.48 | <date applied> | **OpsPilot added (Section 6.14).** New project from the OpsPilot master prompt. Phase 0
+> BUILD-narrowed (7.4). v1.0.0 to v4.0.0 released 2026-12-27 (v4.0.0: tag on `ae7e6c2`, run 52113433086,
+> image `ghcr.io/bloopdex/opspilot:4.0.0`). Applies the repository's `docs/project/sot-change-proposal.md`. |
